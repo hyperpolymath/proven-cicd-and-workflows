@@ -48,7 +48,7 @@ mut_wr() { jq "$1" "$FX/workflow-runs.json" > "$WR"; }
 # jq prelude for building jobs and runs inline: j(id;name;run id;run name;status;conclusion),
 # r(id;name;workflow_id;event;status;created_at)
 DEFS='def j($id;$n;$r;$s;$c): {id:$id,name:$n,status:$s,conclusion:$c,run:{id:$r,name:("run "+($r|tostring)),status:"completed"}};
-def r($id;$n;$w;$e;$s;$t): {id:$id,name:$n,workflow_id:$w,event:$e,run_attempt:1,status:$s,conclusion:null,created_at:$t,path:(".github/workflows/" + ($n | ascii_downcase | gsub(" "; "-")) + ".yml")};'
+def r($id;$n;$w;$e;$s;$t): {id:$id,check_suite_id:(9000+$id),name:$n,workflow_id:$w,event:$e,run_attempt:1,status:$s,conclusion:null,created_at:$t,path:(".github/workflows/" + ($n | ascii_downcase | gsub(" "; "-")) + ".yml")};'
 mut_jb() { jq "$DEFS $1" "$FX/jobs.json" > "$JB"; }   # mutate the jobs
 mut_wr() { jq "$DEFS $1" "$FX/workflow-runs.json" > "$WR"; }
 reset() { cp "$FX/jobs.json" "$JB"; cp "$FX/workflow-runs.json" "$WR"; }
@@ -245,7 +245,7 @@ PUBLISH="$ROOT/scripts/ci-gate-publish.sh"
 SUITE_DIR="$WORK/suite"; FAKEGH="$WORK/stub"
 mkdir -p "$SUITE_DIR/scripts" "$SUITE_DIR/profiles/ci-gate/example" "$FAKEGH/bin"
 cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$PUBLISH" "$SUITE_DIR/scripts/"
-cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$SUITE_DIR/profiles/ci-gate/"
+cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$ROOT"/profiles/ci-gate/join-checks.jq "$SUITE_DIR/profiles/ci-gate/"
 cp "$FX/profile.json" "$SUITE_DIR/profiles/ci-gate/example/repo.json"
 cat > "$FAKEGH/bin/gh" <<'FAKEGH_EOF'
 #!/usr/bin/env bash
@@ -279,6 +279,9 @@ if [[ " $* " == *" -i "* ]]; then
       primary)  log 403; printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 0\r\nX-Ratelimit-Reset: %s\r\n\r\n{"message":"API rate limit exceeded for installation ID 1."}\n' "$(( $(cat "$D/clock" 2>/dev/null || echo 0) + ${LIMIT_RESET_IN:-30} ))"; echo "gh: API rate limit exceeded for installation ID 1. (HTTP 403)" >&2; exit 1 ;;
       secondary) log 403; printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 4000\r\n\r\n{"message":"You have exceeded a secondary rate limit."}\n'; echo "gh: You have exceeded a secondary rate limit. (HTTP 403)" >&2; exit 1 ;;
       retry429) log 429; printf 'HTTP/2.0 429 Too Many Requests\r\nRetry-After: 7\r\n\r\n{"message":"slow down"}\n'; echo "gh: HTTP 429" >&2; exit 1 ;;
+      s503)     log 503; printf 'HTTP/2.0 503 Service Unavailable\r\n\r\n{"message":"Service Unavailable"}\n'; echo "gh: Service Unavailable (HTTP 503)" >&2; exit 1 ;;
+      noanswer) log 000; echo "gh: Get \"https://api.github.com/\": dial tcp: i/o timeout" >&2; exit 1 ;;
+      badjson)  log 200; printf 'HTTP/2.0 200 OK\r\n\r\n{"check_runs":"nope","workflow_runs":"nope","total_count":1}\n'; exit 0 ;;
       perm403)  log 403; printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 4000\r\n\r\n{"message":"Resource not accessible by integration"}\n'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1 ;;
     esac
   fi
@@ -293,8 +296,28 @@ if [[ " $* " == *" -i "* ]]; then
   fi
   page=1; [[ $path =~ [\&?]page=([0-9]+) ]] && page=${BASH_REMATCH[1]}
   base=${path%&page=*}; per=100; [[ $base =~ per_page=([0-9]+) ]] && per=${BASH_REMATCH[1]}
+  # the sweep's own reads: the repository (default branch), the branch (its head) and the open pull requests.
+  # failpulls / faildefault: HTTP 500 (unavailable); perm403pulls / perm403default: a permissions 403 (a real error)
+  if [[ $base == repos/*/branches/* || $base == repos/*/pulls\?state=open* || $base =~ ^repos/[^/]+/[^/]+$ ]]; then
+      if [[ $base == repos/*/pulls* ]]; then
+        [[ ! -f $D/perm403pulls ]] || { log 403; printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 4000\r\n\r\n{"message":"Resource not accessible by integration"}\n'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
+        [[ ! -f $D/failpulls ]] || { log 500; printf 'HTTP/2.0 500 Internal Server Error\r\n\r\n{}\n'; echo "gh: HTTP 500 (pulls)" >&2; exit 1; }
+        arr=$(jq -c '.' "$D/pulls.json"); n=$(jq length <<< "$arr")
+        body=$(jq -c --argjson o $(( (page - 1) * per )) --argjson p "$per" '.[$o:$o + $p]' <<< "$arr")
+        more=''; (( page * per < n )) && more="Link: <https://api.github.com/$base&page=$((page + 1))>; rel=\"next\""$'\r\n'
+      else
+        [[ ! -f $D/perm403default ]] || { log 403; printf 'HTTP/2.0 403 Forbidden\r\nX-Ratelimit-Remaining: 4000\r\n\r\n{"message":"Resource not accessible by integration"}\n'; echo "gh: Resource not accessible by integration (HTTP 403)" >&2; exit 1; }
+        [[ ! -f $D/faildefault ]] || { log 500; printf 'HTTP/2.0 500 Internal Server Error\r\n\r\n{}\n'; echo "gh: HTTP 500 (repo)" >&2; exit 1; }
+        if [[ $base == repos/*/branches/* ]]; then body=$(jq -cn --arg s "$(cat "$D/default_sha")" '{commit: {sha: $s}}'); else body=$(jq -cn --arg b "$(cat "$D/default_branch")" '{default_branch: $b}'); fi
+        more=''
+      fi
+      etag="\"$(printf '%s' "$body" | sha1sum | cut -c1-40)\""
+      if [[ -n $inm && $inm == "$etag" ]]; then log 304; printf 'HTTP/2.0 304 Not Modified\r\nEtag: %s\r\n%s\r\n' "$etag" "$more"; echo "gh: HTTP 304" >&2; exit 1; fi
+      log 200; printf 'HTTP/2.0 200 OK\r\nEtag: %s\r\n%sX-Ratelimit-Remaining: 4999\r\n\r\n%s\n' "$etag" "$more" "$body"; exit 0
+  fi
   case $base in
     *"actions/runs?head_sha"*) key=workflow_runs ;;
+    *"/check-runs?filter=latest"*) key=check_runs ;;
     *"/jobs?filter=latest"*)   key=jobs ;;
     *"/status?per_page"*)      key=statuses ;;
     *) key='' ;;
@@ -305,7 +328,12 @@ if [[ " $* " == *" -i "* ]]; then
     log 200; printf 'HTTP/2.0 200 OK\r\n\r\n%s\n' "$items"; exit 0   # malformed data passes through
   fi
   n=$(jq length <<< "$arr")
-  body=$(jq -c --arg k "$key" --argjson o $(( (page - 1) * per )) --argjson p "$per" '{($k): .[$o:$o + $p], total_count: length}' <<< "$arr")
+  # <runs|checks>.total in the commit's directory overrides total_count: a JSON literal, or `absent`
+  R=$D; [[ $path =~ (head_sha=|commits/)([0-9a-f]{40}) && -d $D/by/${BASH_REMATCH[2]} ]] && R=$D/by/${BASH_REMATCH[2]}
+  tk=''; case $key in workflow_runs) tk=runs ;; check_runs) tk=checks ;; esac
+  tov=''; [[ -n $tk && -s $R/$tk.total ]] && tov=$(cat "$R/$tk.total")
+  body=$(jq -c --arg k "$key" --arg t "$tov" --argjson o $(( (page - 1) * per )) --argjson p "$per" \
+    '. as $all | {($k): .[$o:$o + $p]} + (if $t == "" then {total_count: ($all | length)} elif $t == "absent" then {} else {total_count: ($t | fromjson)} end)' <<< "$arr")
   etag="\"$(printf '%s' "$body" | sha1sum | cut -c1-40)\""
   more=''; (( page * per < n )) && more="Link: <https://api.github.com/$base&page=$((page + 1))>; rel=\"next\""$'\r\n'
   if [[ -n $inm && $inm == "$etag" ]]; then log 304; printf 'HTTP/2.0 304 Not Modified\r\nEtag: %s\r\n%s\r\n' "$etag" "$more"; echo "gh: HTTP 304" >&2; exit 1; fi
@@ -361,6 +389,15 @@ case $args in
     [[ ! -f $R/fail.$n ]] || { [[ -s ${GITHUB_OUTPUT:-/dev/null} ]] && touch "$R/marker_before_fail.$n"; echo "gh: HTTP 500" >&2; exit 1; }
     f=$R/runs.$n.json; [[ -f $f ]] || f=$(ls "$R"/runs.*.json | sort -V | tail -1)
     jq -c '.[]' "$f" ;;
+  *"/check-runs?filter=latest"*)
+    # the latest check run of every job: one per job of jobs.json, in the check suite of its run (9000 + run id,
+    # which is the check_suite_id of the fixture runs), plus checks.extra.json (third-party checks, more runs)
+    sha=${args#*/commits/}; sha=${sha%%/*}
+    R=$D; [[ ! -d $D/by/$sha ]] || R=$D/by/$sha
+    [[ ! -f $R/failchecks ]] || { echo "gh: HTTP 500 (check-runs)" >&2; exit 1; }
+    echo "$sha" >> "$D/checks.calls"
+    jq -c '.[] | {id, name, status, conclusion, check_suite: {id: (9000 + .run.id)}, app: {slug: "github-actions"}}' "$R/jobs.json"
+    [[ ! -f $R/checks.extra.json ]] || jq -c '.[]' "$R/checks.extra.json" ;;
   *"/jobs?filter=latest"*)
     R=$D; [[ ! -d $D/by/$(cat "$D/cursha" 2>/dev/null) ]] || R=$D/by/$(cat "$D/cursha")
     [[ ! -f $R/failjobs ]] || { echo "gh: HTTP 500 (jobs)" >&2; exit 1; }
@@ -384,7 +421,7 @@ SHA=$(printf 'a%.0s' $(seq 40))
 snap() { # <n> <jq filter over the fixture runs> -> runs.n.json
   jq -c "$2" "$FX/workflow-runs.json" > "$FAKEGH/runs.$1.json"
 }
-pubreset() { rm -rf "$FAKEGH/by" "$FAKEGH/cursha" "$FAKEGH/pulls.json" "$FAKEGH/default_branch" "$FAKEGH/default_sha" "$FAKEGH/failpulls" "$FAKEGH/faildefault"; rm -f "$FAKEGH"/runs.*.json "$FAKEGH/prepost" "$FAKEGH"/fail.* "$FAKEGH"/marker_before_fail.* "$FAKEGH"/failjobs "$FAKEGH"/failpost "$FAKEGH/posts.log" "$FAKEGH/runs.count" "$FAKEGH/status.log" "$FAKEGH/status.reads" "$FAKEGH/failstatus" "$FAKEGH/badstatus" "$FAKEGH/ratelimit" "$FAKEGH/attempts.log" "$FAKEGH/rl.sleeps" "$WORK/gho"; cp "$FX/jobs.json" "$FAKEGH/jobs.json"; }
+pubreset() { rm -rf "$FAKEGH/by" "$FAKEGH/cursha" "$FAKEGH/pulls.json" "$FAKEGH/default_branch" "$FAKEGH/default_sha" "$FAKEGH/failpulls" "$FAKEGH/faildefault" "$FAKEGH/perm403pulls" "$FAKEGH/perm403default"; rm -f "$FAKEGH"/runs.*.json "$FAKEGH/prepost" "$FAKEGH"/fail.* "$FAKEGH"/marker_before_fail.* "$FAKEGH"/failjobs "$FAKEGH"/failchecks "$FAKEGH"/failpost "$FAKEGH/requests.log" "$FAKEGH/limits" "$FAKEGH/checks.extra.json" "$FAKEGH/runs.total" "$FAKEGH/checks.total" "$FAKEGH/checks.calls" "$FAKEGH/posts.log" "$FAKEGH/runs.count" "$FAKEGH/status.log" "$FAKEGH/status.reads" "$FAKEGH/failstatus" "$FAKEGH/badstatus" "$FAKEGH/ratelimit" "$FAKEGH/attempts.log" "$FAKEGH/rl.sleeps" "$WORK/gho"; cp "$FX/jobs.json" "$FAKEGH/jobs.json"; }
 publish() { # [VAR=value ...] -> RC, NPOSTS, POSTS (state<TAB>description lines), CALLS (runs fetches)
   : > "$FAKEGH/jobs.calls"
   : > "$FAKEGH/posts.log"; rm -f "$FAKEGH/runs.count"; rm -rf "$WORK/pw"
@@ -461,19 +498,33 @@ publish
 chk "stale failure not written when the runs moved; re-evaluated: failure on settled data" "$(post_n 1 | cut -f1)" failure
 chk "failure verdict: exit 1" "$RC" 1
 chk "failure verdict: names the job" "$(post_n 1 | cut -f2 | grep -c 'Test (failure)')" 1
-echo "-- errors fail closed --"
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/fail.1"; publish
-chk "gh error on the first runs fetch: a failure POST" "$(post_n 1 | cut -f1)" failure
-chk "gh error: exit 1, one POST" "$RC/$NPOSTS" "1/1"
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/fail.2"; publish
-chk "gh error on the guard fetch: a failure POST" "$(post_n 1 | cut -f1)" failure
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/fail.3"; publish
-chk "gh error on the post-write fetch: success was written, then a failure POST" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "success,failure/1"
-chk "post-write re-read fails: published=true was not yet written (the failure step must stay eligible), and is written once the failure stands" "$([ -e "$FAKEGH/marker_before_fail.3" ] && echo early || echo none)/$(grep -c '^published=true$' "$WORK/gho")" "none/1"
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/failjobs"; publish
-chk "gh error reading jobs: a failure POST" "$(post_n 1 | cut -f1)" failure
+echo "-- real errors fail closed (a permissions 403, a malformed body, a missing total_count) --"
+# The injected trouble (`limits`, one line per billed request until empty; `ok` passes one) hits the Nth request of
+# an evaluation: 1 first runs read, 2 check runs, 3 guard runs, 4 status read, 5 the POST, 6 post-write runs read.
+nth() { local n=$1 kind=$2 i; : > "$FAKEGH/limits"; for ((i = 1; i < n; i++)); do echo ok >> "$FAKEGH/limits"; done; echo "$kind" >> "$FAKEGH/limits"; }
+pubreset; snap 1 "$DONE"; nth 1 perm403; publish
+chk "a permissions 403 on the first runs read: a failure POST, exit 1" "$(post_n 1 | cut -f1)/$NPOSTS/$RC" "failure/1/1"
+chk "a permissions 403 is not 'unavailable': no pending, no published=true" "$(grep -c pending "$FAKEGH/posts.log")/$(grep -c 'unavailable=true' "$WORK/gho")" "0/0"
+pubreset; snap 1 "$DONE"; nth 2 perm403; publish
+chk "a permissions 403 on the check-run read: a failure POST (not pending)" "$(post_n 1 | cut -f1)/$NPOSTS/$RC" "failure/1/1"
+pubreset; snap 1 "$DONE"; nth 3 perm403; publish
+chk "a permissions 403 on the guard read: a failure POST" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$DONE"; nth 6 perm403; publish
+chk "a permissions 403 on the post-write read: success was written, then a failure POST" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "success,failure/1"
+chk "post-write re-read fails: published=true was not yet written (the failure step must stay eligible), and is written once the failure stands" "$(grep -c '^published=true$' "$WORK/gho")" "1"
+pubreset; snap 1 "$DONE"; nth 1 badjson; publish
+chk "a malformed run list (not an array): a failure POST" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$DONE"; nth 2 badjson; publish
+chk "a malformed check-run list (not an array): a failure POST" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+for t in absent '"7"' null '-1' '1.5'; do
+  pubreset; snap 1 "$DONE"; printf '%s' "$t" > "$FAKEGH/runs.total"; publish
+  chk "run list total_count $t (missing or not a count) is a real error: failure, never a pass" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+  pubreset; snap 1 "$DONE"; printf '%s' "$t" > "$FAKEGH/checks.total"; publish
+  chk "check-run list total_count $t (missing or not a count) is a real error: failure, never a pass" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+done
 pubreset; snap 1 "$DONE"; touch "$FAKEGH/failpost"; publish
-chk "the status POST itself fails: exit 1, no published=true" "$RC/$([ -s "$WORK/gho" ] && echo 1 || echo 0)" "1/0"
+chk "the status POST itself fails (a 500 is unavailable, not a verdict): exit 75, no published=true" "$RC/$(grep -c '^published=true$' "$WORK/gho" 2>/dev/null || true)" "75/0"
+
 pubreset; snap 1 "$DONE"; rm -f "$SUITE_DIR/profiles/ci-gate/example/repo.json"; publish
 chk "no profile: a failure POST, exit 1" "$(post_n 1 | cut -f1)/$RC" "failure/1"
 cp "$FX/profile.json" "$SUITE_DIR/profiles/ci-gate/example/repo.json"
@@ -523,23 +574,23 @@ publish "${WAITENV[@]}"
 chk "failed job: failure, one POST" "$(post_n 1 | cut -f1)/$NPOSTS" "failure/1"
 chk "failed job: no wait" "$(grep -c '^wait: ' <<<"$PUBOUT")" 0
 chk "failed job: exit 1" "$RC" 1
-echo "-- completed jobs cache and quota backoff --"
+echo "-- the check runs are read once per evaluation round, never per run; quota backoff --"
+nposts() { local n=0; [[ -f "$FAKEGH/posts.log" ]] && n=$(grep -c . "$FAKEGH/posts.log"); echo "$n"; }
+reqs() { grep -c "$1" "$FAKEGH/requests.log" 2>/dev/null || true; }
 pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}"
-chk "completed run jobs fetched once across polls" "$(grep -c '^11$' "$FAKEGH/jobs.calls")" 1
-chk "active run jobs fetched each poll" "$(grep -c '^12$' "$FAKEGH/jobs.calls")" 4
+chk "no jobs endpoint is ever read (the check runs replace it)" "$(reqs '/jobs')" 0
+chk "the check runs are read once per poll round (4 rounds: 3 waits and the last), never per run" "$(reqs 'check-runs?filter=latest')" 4
 pubreset; snap 1 "$NOQ"; snap 2 "$NOQ | map(if .id == 11 then .run_attempt = 2 else . end)"; publish "${WAITENV[@]}"
-chk "attempt change invalidates completed jobs" "$(grep -c '^11$' "$FAKEGH/jobs.calls")" 2
-pubreset; snap 1 "$NOQ"; snap 2 "$NOQ | map(if .id == 11 then .updated_at = \"2026-11-17T11:00:00Z\" else . end)"; publish "${WAITENV[@]}"
-chk "fingerprint change invalidates completed jobs" "$(grep -c '^11$' "$FAKEGH/jobs.calls")" 2
+chk "a changed run is re-joined from the same one check-run read per round" "$(reqs 'check-runs?filter=latest')/$(reqs '/jobs')" "4/0"
 pubreset; snap 1 "$NOQ"; publish "${WAITENV[@]}" QUOTA_REMAINING=25
 chk "low quota backs off to deadline and fails closed" "$(paste -sd, "$FAKEGH/sleeps")/$RC/$(post_n 1 | cut -f1)" "30/1/failure"
 pubreset; snap 1 "$NOQ"; snap 2 "$DONE"; publish "${WAITENV[@]}" WAIT_SECONDS=120 QUOTA_REMAINING=5 QUOTA_RESET=15
 chk "low quota that resets inside the wait: sleeps to the reset (15 s, not the 10 s poll), then continues to success" "$(paste -sd, "$FAKEGH/sleeps")/$RC/$(post_n 1 | cut -f1)" "15/0/success"
 pubreset; snap 1 "$NOQ"; publish "${WAITENV[@]}" QUOTA_FAIL=1
-chk "an unreadable rate limit fails closed (failure, exit 1, no polling)" "$RC/$(post_n 1 | cut -f1)/$(wc -l < "$FAKEGH/sleeps")" "1/failure/0"
+chk "an unreadable rate limit is unavailable (pending, exit 75, never failure, no polling)" "$RC/$(post_n 1 | cut -f1)/$(wc -l < "$FAKEGH/sleeps")" "75/pending/0"
 EXTRA='. + [range(100;118) | r(.; "Extra \(.)"; (. + 1000); "pull_request"; "completed"; "2026-11-17T10:00:00Z")]'
 pubreset; snap 1 "$DEFS map(select(.name != \"CI quality\")) | $EXTRA"; publish "${WAITENV[@]}" WAIT_SECONDS=480
-chk "20 kept runs over 48 polls: each completed run's jobs are read once (20 requests, not 960)" "$(grep -c . "$FAKEGH/jobs.calls")" 20
+chk "20 kept runs over 48 polls: no read per run (the jobs endpoint is never read; 22 runs cost the reads of 3)" "$(reqs '/jobs')" 0
 echo "-- without WAIT_SECONDS (workflow_run, sweep) nothing changes --"
 pubreset; snap 1 "$NOQ"; publish
 chk "no wait: never reported is an immediate failure, one POST" "$(post_n 1 | cut -f1)/$NPOSTS" "failure/1"
@@ -602,7 +653,7 @@ echo "-- CONTEXT='CI / gate' end to end through the publisher --"
 pubreset; snap 1 "$DONE"; publish CONTEXT='CI / gate'
 chk "a spaced context reaches evaluation: success POSTed" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/success/0"
 chk "the success status carries the context exactly 'CI / gate'" "$(cut -f2 "$FAKEGH/status.log" | sort -u)" "CI / gate"
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/failjobs"; publish CONTEXT='CI / gate'
+pubreset; snap 1 "$DONE"; nth 2 perm403; publish CONTEXT='CI / gate'
 chk "a failure case posts one failure status" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/failure/1"
 chk "the failure status carries the context exactly 'CI / gate'" "$(cut -f2 "$FAKEGH/status.log")" "CI / gate"
 pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"; publish CONTEXT='CI / gate'
@@ -632,9 +683,9 @@ chk "the status read fails: POST anyway" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/
 rm -f "$FAKEGH/failstatus"; touch "$FAKEGH/badstatus"; publish
 chk "the status read is malformed (not JSON): POST anyway" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/success/0"
 rm -f "$FAKEGH/badstatus"
-pubreset; snap 1 "$DONE"; touch "$FAKEGH/failjobs"; publish
+pubreset; snap 1 "$DONE"; nth 2 perm403; publish
 chk "die(): the first failure is POSTed" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/failure/1"
-rm -f "$WORK/gho"; publish
+rm -f "$WORK/gho"; nth 2 perm403; publish
 chk "die(): the identical failure repeated is skipped, same exit code 1" "$NPOSTS/$RC" "0/1"
 chk "die(): the skip still counts as published (published=true)" "$(grep -c '^published=true$' "$WORK/gho")" 1
 chk "die(): the skip is logged" "$(grep -c 'write skipped' <<<"$PUBOUT")" 1
@@ -658,14 +709,15 @@ chk "200 KB run records: evaluated, one success POST, exit 0" "$NPOSTS/$(post_n 
 chk "200 KB run records: no 'Argument list too long'" "$(grep -c 'too long' <<<"$PUBOUT")" 0
 pubreset
 
-echo "-- the workflow's first step marks a started run pending before any suite file is read --"
+echo "-- the workflow's first step marks a re-run pending before any suite file is read; nothing else runs for it --"
 step_line() { grep -n -- "- name: $1" "$WORKFLOW" | head -1 | cut -d: -f1; }
-L_REFUSE=$(step_line 'Refuse anything'); L_PEND=$(step_line 'Mark a started or re-run'); L_READ=$(step_line 'Read the profile'); L_QS=$(step_line 'Let a burst')
+L_REFUSE=$(step_line 'Refuse anything'); L_PEND=$(step_line 'Mark a re-run workflow pending'); L_READ=$(step_line 'Read the profile'); L_QS=$(step_line 'Let a burst')
 { [ -n "$L_REFUSE" ] && [ -n "$L_PEND" ] && [ -n "$L_READ" ] && [ "$L_REFUSE" -lt "$L_PEND" ] && [ "$L_PEND" -lt "$L_READ" ]; } \
   && ok "step order: input validation, then the early pending, then the profile fetch" || bad "step order is wrong ($L_REFUSE, $L_PEND, $L_READ)"
 EARLY=$(sed -n "${L_PEND},$((L_QS - 1))p" "$WORKFLOW")
-grep -q 'EVENT_ACTION' <<<"$EARLY" && grep -q 'in_progress' <<<"$EARLY" && grep -q 'post_status pending' <<<"$EARLY" && grep -q 're-run started' <<<"$EARLY" \
-  && ok "the early step posts pending 're-run started' for an in_progress action" || bad "the early step lacks the in_progress pending"
+grep -q 'EVENT_ACTION' <<<"$EARLY" && grep -q 'in_progress' <<<"$EARLY" && grep -q 'post_status pending' <<<"$EARLY" && grep -q 'a required workflow is re-running; re-evaluating on completion' <<<"$EARLY" \
+  && ok "the early step posts the one fixed pending 'a required workflow is re-running; re-evaluating on completion' for an in_progress action" || bad "the early step lacks the in_progress pending"
+! grep -qE 'actions/runs|check-runs|/jobs|api_list' <<<"$EARLY" && ok "the early step lists no runs and reads no check runs or jobs" || bad "the early step reads runs, jobs or check runs"
 ! grep -qE '\$suite|fetch |scripts/' <<<"$EARLY" && ok "the early step reads no suite file" || bad "the early step touches the suite"
 ! grep -q '\${{' <(awk '/^        run: \|/{f=1;next} f' <<<"$EARLY") && ok "the early step has no \${{ }} inside its run: script" || bad "the early step interpolates into run:"
 
@@ -679,12 +731,12 @@ chk "the published description names the check and carries no 4-byte character" 
 chk "no 'NO VERDICT WAS PRODUCED' for it" "$(grep -c 'NO VERDICT WAS PRODUCED' <<<"$PUBOUT")" 0
 cp "$FX/profile.json" "$SUITE_DIR/profiles/ci-gate/example/repo.json"
 pubreset
-echo "-- the early pending step does the same with the run's name --"
+echo "-- the early pending step: one fixed description, whatever the run is called (so a second re-run start dedupes) --"
 awk '/^        run: \|/{f=1;next} f' <<<"$EARLY" | sed 's/^          //' > "$WORK/early.sh"
 EARLYOUT=$(env PATH="$FAKEGH/bin:$PATH" FAKEGH_DIR="$FAKEGH" EVENT_NAME=workflow_run EVENT_ACTION=in_progress RUN_NAME='🔴 GATE: Invisible Character Detection' \
-  REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1 bash "$WORK/early.sh" 2>&1); ERC=$?
+  REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1 GITHUB_OUTPUT="$WORK/early.out" bash "$WORK/early.sh" 2>&1); ERC=$?
 chk "an emoji in the run name: the early pending is published" "$ERC/$(sed -n 1p "$FAKEGH/posts.log" | cut -f1)" "0/pending"
-chk "its description keeps the readable part and has no 4-byte character" "$(sed -n 1p "$FAKEGH/posts.log" | cut -f2 | jq -Rr '[explode[] | select(. > 65535)] | length')/$(sed -n 1p "$FAKEGH/posts.log" | cut -f2 | grep -c 'GATE: Invisible Character Detection')" "0/1"
+chk "its description is the fixed text: the run's name is not in it, so it has no 4-byte character" "$(sed -n 1p "$FAKEGH/posts.log" | cut -f2)" "a required workflow is re-running; re-evaluating on completion"
 pubreset
 
 echo "== status writer: rate limits, retries and the duplicate skip, through the workflow's own steps =="
@@ -704,8 +756,10 @@ step_text() { # <step name prefix> -> that step's run: block, de-indented
 step_text "Publish a failure status when no verdict" > "$WORK/fallback.sh"
 grep -q post_status "$WORK/fallback.sh" && ok "extracted the failure fallback step (it writes through post_status)" || bad "could not extract the failure fallback step"
 grep -q post_status "$WORK/early.sh" && ok "the early pending step writes through post_status" || bad "the early pending step does not use post_status"
+EARLY_DESC='a required workflow is re-running; re-evaluating on completion'
 early() { # [VAR=value ...] -> RC, EOUT; the workflow's early pending step for an in_progress run
-  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run EVENT_ACTION=in_progress RUN_NAME=CI \
+  : > "$WORK/early.out"; rm -f "$FAKEGH/requests.log"
+  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run EVENT_ACTION=in_progress GITHUB_OUTPUT="$WORK/early.out" \
     REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1 "$@" bash "$WORK/early.sh" 2>&1); RC=$?
 }
 fallback() { # [VAR=value ...] -> RC, EOUT; the workflow's failure fallback step
@@ -721,7 +775,13 @@ RETRY_3='429 Too Many Requests|Retry-After: 3'
 echo "-- silence: no rate limit, no retry --"
 pubreset; early
 chk "control: the early pending posts once, with no wait and no rate-limit line" "$RC/$(attempts)/$(sleeps)/$(grep -c 'rate limited' <<<"$EOUT")" "0/1//0"
-chk "control: the pending stands with the run's name" "$(cut -f1,2 "$FAKEGH/posts.log")" "$(printf 'pending\tre-run started: CI')"
+chk "control: the pending stands with the fixed re-run text" "$(cut -f1,2 "$FAKEGH/posts.log")" "$(printf 'pending\t%s' "$EARLY_DESC")"
+chk "an admitted in_progress reads no run list, no check run, no jobs (only the combined status, for the duplicate skip, and the POST)" "$(grep -cE 'actions/runs|check-runs|/jobs' "$FAKEGH/requests.log" || true)/$(grep -c . "$FAKEGH/requests.log")" "0/2"
+pubreset; early RUN_NAME='another workflow'
+: > "$FAKEGH/posts.log"; early RUN_NAME='another workflow'
+chk "a second re-run start of the same commit (any workflow) finds that pending standing: nothing is written" "$RC/$(nposts)/$(grep -c 'write skipped' <<<"$EOUT")" "0/0/1"
+pubreset; early API_RETRY_BUDGET_SECONDS=0 EVENT_ACTION=completed
+chk "event action completed: this step writes nothing and reads nothing" "$RC/$(grep -c . "$FAKEGH/posts.log" 2>/dev/null || echo 0)/$([ -e "$FAKEGH/requests.log" ] && echo read || echo none)" "0/0/none"
 
 echo "-- firing: rate limited, then written --"
 pubreset; printf '%s\n' "$RESET_SOON" "$RETRY_3" > "$FAKEGH/ratelimit"; early
@@ -736,30 +796,30 @@ chk "a secondary rate limit with no headers: exit 0 after 3 attempts" "$RC/$(att
 
 echo "-- firing: rate limited to exhaustion --"
 pubreset; for _ in 1 2 3 4 5 6; do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"; early
-chk "rate limited every time: exit 1 after exactly 5 attempts and 4 waits" "$RC/$(attempts)/$(sleeps)" "1/5/3 3 3 3"
-chk "it fails with 'rate limited, no verdict' and writes no status" "$(grep -c '::error::rate limited, no verdict' <<<"$EOUT")/$([ -s "$FAKEGH/posts.log" ] && echo posted || echo none)" "1/none"
+chk "rate limited every time: exit 75 after exactly 5 attempts and 4 waits" "$RC/$(attempts)/$(sleeps)" "75/5/3 3 3 3"
+chk "it fails with 'rate limited, no verdict' and writes no status; the step says 'pending not confirmed' and sets unavailable=true" "$(grep -c '::error::rate limited, no verdict' <<<"$EOUT")/$([ -s "$FAKEGH/posts.log" ] && echo posted || echo none)/$(grep -c 'pending not confirmed' <<<"$EOUT")/$(grep -c '^unavailable=true$' "$WORK/early.out")" "1/none/1/1"
 chk "the exhausted step does not also claim a generic publish error" "$(grep -c 'could not publish the re-run pending' <<<"$EOUT")" 0
 pubreset; echo "$RESET_LATE" > "$FAKEGH/ratelimit"; early
-chk "quota reset an hour away (over the 300 s budget): one attempt, no wait, rate limited, no verdict" "$RC/$(attempts)/$(sleeps)/$(grep -c 'rate limited, no verdict' <<<"$EOUT")" "1/1//1"
+chk "quota reset an hour away (over the 300 s budget): one attempt, no wait, rate limited, no verdict" "$RC/$(attempts)/$(sleeps)/$(grep -c 'rate limited, no verdict' <<<"$EOUT")" "75/1//1"
 pubreset; for _ in 1 2 3; do echo '429 Too Many Requests|Retry-After: 120'; done > "$FAKEGH/ratelimit"; early
-chk "Retry-After 120 twice fits 300 s, a third would not: 3 attempts, waits 120 120" "$RC/$(attempts)/$(sleeps)" "1/3/120 120"
+chk "Retry-After 120 twice fits 300 s, a third would not: 3 attempts, waits 120 120" "$RC/$(attempts)/$(sleeps)" "75/3/120 120"
 
 echo "-- not a rate limit: no retry --"
 pubreset; touch "$FAKEGH/failpost"; early
-chk "an HTTP 500 is not retried: exit 1, one attempt, the generic error" "$RC/$(attempts)/$(sleeps)/$(grep -c 'could not publish the re-run pending status' <<<"$EOUT")" "1/1//1"
+chk "an HTTP 500 is not retried but is unavailable: exit 75, one attempt, 'pending not confirmed', unavailable=true, no failure" "$RC/$(attempts)/$(sleeps)/$(grep -c 'pending not confirmed' <<<"$EOUT")/$(grep -c '^unavailable=true$' "$WORK/early.out")" "75/1//1/1"
 pubreset; echo '403 Forbidden|X-Ratelimit-Remaining: 4999' > "$FAKEGH/ratelimit"; early RL_MESSAGE='Resource not accessible by integration'
-chk "a 403 that is not a rate limit (permissions) is not retried" "$RC/$(attempts)/$(sleeps)" "1/1/"
+chk "a 403 that is not a rate limit (permissions) is not retried and is a real error: exit 1, no unavailable output" "$RC/$(attempts)/$(sleeps)/$(grep -c '^unavailable=true$' "$WORK/early.out" || true)" "1/1//0"
 
 echo "-- duplicate writes skipped, new states written --"
-pubreset; printf '%s\tCI/gate\tpending\tre-run started: CI\n' "$SHA" > "$FAKEGH/status.log"; early
+pubreset; printf '%s\tCI/gate\tpending\t%s\n' "$SHA" "$EARLY_DESC" > "$FAKEGH/status.log"; early
 chk "the same pending already stands: no POST, 'write skipped', exit 0" "$RC/$(attempts)/$(grep -c 'write skipped' <<<"$EOUT")" "0/0/1"
 pubreset; printf '%s\tCI/gate\tsuccess\tall 3 required checks passed\n' "$SHA" > "$FAKEGH/status.log"; early
 chk "a success stands: the new pending is written over it" "$RC/$(attempts)/$(cut -f1 "$FAKEGH/posts.log")" "0/1/pending"
 pubreset; printf '%s\tCI/gate\tpending\tre-run started: Lint\n' "$SHA" > "$FAKEGH/status.log"; early
 chk "a pending with another description: written" "$RC/$(attempts)" "0/1"
-pubreset; printf '%s\tCI / gate\tpending\tre-run started: CI\n' "$SHA" > "$FAKEGH/status.log"; early
+pubreset; printf '%s\tCI / gate\tpending\t%s\n' "$SHA" "$EARLY_DESC" > "$FAKEGH/status.log"; early
 chk "the same pending under another context: written" "$RC/$(attempts)" "0/1"
-pubreset; touch "$FAKEGH/failstatus"; printf '%s\tCI/gate\tpending\tre-run started: CI\n' "$SHA" > "$FAKEGH/status.log"; early
+pubreset; touch "$FAKEGH/failstatus"; printf '%s\tCI/gate\tpending\t%s\n' "$SHA" "$EARLY_DESC" > "$FAKEGH/status.log"; early
 chk "the current status cannot be read: written anyway (toward writing, never silence)" "$RC/$(attempts)" "0/1"
 
 echo "-- the failure fallback step --"
@@ -780,11 +840,141 @@ chk "publisher: rate limited once, then the verdict is written: exit 0, success"
 grep -qx 'published=true' "$WORK/gho" && ok "publisher: published=true after the retried write" || bad "publisher: no published=true"
 pubreset; snap 1 "$DONE"; for _ in $(seq 10); do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"; : > "$FAKEGH/rl.sleeps"
 publish CI_GATE_CLOCK="$RL/clock" CI_GATE_SLEEP="$RL/sleep"
-chk "publisher exhausted: exit 1, 'rate limited, no verdict', nothing written" "$RC/$NPOSTS/$(grep -c 'rate limited, no verdict' <<<"$PUBOUT")" "1/0/1"
-chk "publisher exhausted: die() makes no further failure attempt (5 attempts, all the verdict)" "$(attempts)/$(sort -u "$FAKEGH/attempts.log")" "5/success"
-[ ! -s "$WORK/gho" ] && ok "publisher exhausted: no published=true, so the fallback step runs" || bad "publisher exhausted but claimed published"
+chk "publisher exhausted (10 rate limits: the verdict, then the pending): exit 75, 'rate limited, no verdict', nothing written, never failure" "$RC/$NPOSTS/$(grep -c 'rate limited, no verdict' <<<"$PUBOUT")" "75/0/2"
+chk "publisher exhausted: no failure attempt at all (5 attempts at the verdict, 5 at the pending)" "$(attempts)/$(sort -u "$FAKEGH/attempts.log" | paste -sd, -)" "10/pending,success"
+{ grep -qx 'unavailable=true' "$WORK/gho" && ! grep -qx 'published=true' "$WORK/gho"; } && ok "publisher exhausted: unavailable=true and no published=true, so the fallback step stays silent" || bad "publisher exhausted: the outputs would let the fallback write failure"
 pubreset; snap 1 "$DONE"; publish CI_GATE_STATUS_LIB="$WORK/nonexistent"
 chk "publisher without the REST layer: refused, nothing read or written" "$RC/$NPOSTS/$CALLS/$(grep -c 'REST layer' <<<"$PUBOUT")" "1/0/0/1"
+
+echo "== unavailable is pending, never failure; an incomplete snapshot is unavailable =="
+UNAV='ci-gate: GitHub API rate-limited or unavailable; re-evaluating later'
+echo "-- an unavailable API is pending, never failure (the false red of 2026-11-30: 'could not read the jobs of run N') --"
+# 5xx, no answer at all, and a rate limit whose budget is spent (API_RETRY_BUDGET_SECONDS=0: Retry-After 7 does not fit),
+# at each read of an evaluation (1 runs, 2 check runs, 3 guard, 6 post-write) and at the verdict POST (5).
+for kind in s503 noanswer retry429 primary; do
+  for n in 1 2 3 6; do
+    pubreset; snap 1 "$DONE"; nth "$n" "$kind"; publish API_RETRY_BUDGET_SECONDS=0 LIMIT_RESET_IN=30
+    chk "unavailable ($kind) at read $n: no failure is ever written" "$(grep -c failure "$FAKEGH/posts.log" || true)" 0
+    chk "unavailable ($kind) at read $n: the last status is pending with the unavailable reason, exit 75" "$(tail -n 1 "$FAKEGH/posts.log" | cut -f1,2 | tr '\t' '|')/$RC" "pending|$UNAV/75"
+    chk "unavailable ($kind) at read $n: unavailable=true, never published=true" "$(grep -c '^unavailable=true$' "$WORK/gho")/$(grep -c '^published=true$' "$WORK/gho" || true)" "1/0"
+  done
+done
+pubreset; snap 1 "$DONE"; nth 1 s503; publish
+chk "a 5xx on the first read: exactly one POST, pending" "$NPOSTS/$(post_n 1 | cut -f1)" "1/pending"
+chk "the log says pending, NOT failure, and does not claim NO VERDICT WAS PRODUCED" "$(grep -c 'writing pending, NOT failure' <<<"$PUBOUT")/$(grep -c 'NO VERDICT WAS PRODUCED' <<<"$PUBOUT" || true)" "1/0"
+chk "the verdict line names the pending" "$(grep -c "^CI/gate = pending: $UNAV\$" <<<"$PUBOUT")" 1
+pubreset; snap 1 "$DONE"; nth 5 s503; publish
+chk "the verdict POST meets a 5xx: no failure; the pending that replaces it is written, exit 75" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "pending/75"
+pubreset; snap 1 "$DONE"; nth 6 s503; publish
+chk "the post-write read is unavailable: the unverified success is replaced by pending, exit 75" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "success,pending/75"
+# the pending cannot be written either: no failure, and the log says what is known
+pubreset; snap 1 "$DONE"; touch "$FAKEGH/failpost"; nth 1 s503; publish
+chk "unavailable, and the pending write gets a 5xx too: nothing written, exit 75, 'pending not confirmed'" "$NPOSTS/$RC/$(grep -c 'pending not confirmed' <<<"$PUBOUT")/$(grep -c 'pending refused' <<<"$PUBOUT" || true)" "0/75/1/0"
+pubreset; snap 1 "$DONE"; nth 1 s503; echo '422 Unprocessable Entity' > "$FAKEGH/ratelimit"; publish
+chk "unavailable, and GitHub rejects the pending (HTTP 422): 'pending refused', no failure, exit 75" "$NPOSTS/$RC/$(grep -c 'pending refused' <<<"$PUBOUT")/$(grep -c 'pending not confirmed' <<<"$PUBOUT" || true)" "0/75/1/0"
+# the writer's own exhaustion
+pubreset; snap 1 "$DONE"; for _ in $(seq 5); do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"
+publish CI_GATE_CLOCK="$RL/clock" CI_GATE_SLEEP="$RL/sleep"
+chk "the verdict POST exhausts its 5 attempts: the pending that follows is written, no failure, exit 75" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "pending/75"
+pubreset; snap 1 "$DONE"; for _ in $(seq 10); do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"
+publish CI_GATE_CLOCK="$RL/clock" CI_GATE_SLEEP="$RL/sleep"
+chk "even the pending exhausts: nothing written, no failure, exit 75, 'pending not confirmed'" "$NPOSTS/$RC/$(grep -c 'pending not confirmed' <<<"$PUBOUT")" "0/75/1"
+# the pull_request wait: the same rule
+pubreset; snap 1 "$NOQ"; nth 1 s503; publish "${WAITENV[@]}"
+chk "pull_request wait, first read unavailable: pending, never failure, exit 75" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "pending/75"
+pubreset; snap 1 "$NOQ"; publish "${WAITENV[@]}" QUOTA_FAIL=1
+chk "pull_request wait, the quota read gets no answer: pending, never failure, no polling, exit 75" "$RC/$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$(wc -l < "$FAKEGH/sleeps")" "75/pending/0"
+# a real error on the verdict path is still a failure
+pubreset; snap 1 "$DONE"; nth 5 perm403; publish
+chk "a permissions 403 on the verdict POST is a real error, not unavailable: die() writes the failure, exit 1, no pending" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "failure/1"
+
+echo "-- an incomplete snapshot is unavailable, never a missing-check verdict --"
+INC='ci-gate: the commit has more runs or checks than one read returns; re-evaluating later'
+pubreset; snap 1 "$DONE"; printf '4' > "$FAKEGH/runs.total"; publish
+chk "run list total_count equals the items read: complete, success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+pubreset; snap 1 "$DONE"; printf '5' > "$FAKEGH/runs.total"; publish
+chk "run list total_count 5 over 4 items read: pending, exit 75, never failure" "$(cut -f1,2 "$FAKEGH/posts.log" | tr '\t' '|')/$RC" "pending|$INC/75"
+pubreset; snap 1 "$DONE"; printf '4' > "$FAKEGH/checks.total"; publish
+chk "check-run total_count 4 equals the 4 read (the fixture has 4 jobs): complete, success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+pubreset; snap 1 "$DONE"; printf '5' > "$FAKEGH/checks.total"; publish
+chk "check-run total_count 5 over 4 read: pending, exit 75, never 'never reported'" "$(cut -f1,2 "$FAKEGH/posts.log" | tr '\t' '|')/$RC/$(grep -c 'never reported' "$FAKEGH/posts.log" || true)" "pending|$INC/75/0"
+# a required job's check run is among the unread: the verdict would be 'never reported', the snapshot says pending
+pubreset; snap 1 "$DONE"; jq 'map(select(.name != "Lint"))' "$FX/jobs.json" > "$FAKEGH/jobs.json"; printf '4' > "$FAKEGH/checks.total"; publish
+chk "a required check run missing from a read that GitHub says holds one more: pending, not 'never reported'" "$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)/$RC" "pending/75"
+pubreset; snap 1 "$DONE"; jq 'map(select(.name != "Lint"))' "$FX/jobs.json" > "$FAKEGH/jobs.json"; publish
+chk "control: the same missing Lint with a complete read is a failure 'never reported'" "$(post_n 1 | cut -f1)/$(post_n 1 | cut -f2 | grep -c 'never reported: ci-quality.yml:Lint')/$RC" "failure/1/1"
+# thresholds: 1000 runs, check runs of 1000 suites
+pubreset; snap 1 "$DEFS . + [range(100; 1096) | r(.; \"Bulk \(.)\"; (. + 1000); \"pull_request\"; \"completed\"; \"2026-11-17T10:00:00Z\")]"
+publish
+chk "1000 runs (the fixture's 4 and 996 more): the limit of the run listing is reached: pending, exit 75" "$(cut -f1,2 "$FAKEGH/posts.log" | tr '\t' '|')/$RC" "pending|$INC/75"
+pubreset; snap 1 "$DEFS . + [range(100; 1095) | r(.; \"Bulk \(.)\"; (. + 1000); \"pull_request\"; \"completed\"; \"2026-11-17T10:00:00Z\")]"
+publish
+chk "999 runs: under the limit, complete: a verdict is written" "$(post_n 1 | cut -f1)/$RC" "success/0"
+pubreset; snap 1 "$DONE"; jq -n '[range(1; 997) | {id: (7000 + .), name: "Third-party \(.)", status: "completed", conclusion: "success", check_suite: {id: (8000 + .)}, app: {slug: "other"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "check runs of 999 suites (the fixture's 3 and 996 more): under the limit, a verdict" "$(post_n 1 | cut -f1)/$RC" "success/0"
+pubreset; snap 1 "$DONE"; jq -n '[range(1; 998) | {id: (7000 + .), name: "Third-party \(.)", status: "completed", conclusion: "success", check_suite: {id: (8000 + .)}, app: {slug: "other"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "check runs of 1000 distinct suites: the limit is reached: pending, exit 75, never a missing-check verdict" "$(cut -f1,2 "$FAKEGH/posts.log" | tr '\t' '|')/$RC" "pending|$INC/75"
+pubreset; snap 1 "$DONE"; jq -n '[range(1; 1200) | {id: (7000 + .), name: "Same suite \(.)", status: "completed", conclusion: "success", check_suite: {id: 8001}, app: {slug: "other"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "1200 more check runs of ONE suite: many items, few suites, all read (total_count agrees): a verdict" "$(post_n 1 | cut -f1)/$RC" "success/0"
+
+echo "== snapshot by the two-read join: check runs joined to runs on check_suite.id == check_suite_id =="
+JOINQ="$ROOT/profiles/ci-gate/join-checks.jq"
+join_of() { jq -n -c --slurpfile runs "$1" --slurpfile checks "$2" -f "$JOINQ"; }
+cat > "$WORK/jr.json" <<'JSON'
+[{"id":11,"check_suite_id":9011,"name":"CI build","path":".github/workflows/ci-build.yml","status":"completed","run_attempt":2},
+ {"id":12,"check_suite_id":null,"name":"CI quality","path":".github/workflows/ci-quality.yml","status":"in_progress","run_attempt":1},
+ {"id":13,"name":"No suite","path":".github/workflows/x.yml","status":"completed","run_attempt":1}]
+JSON
+cat > "$WORK/jc.json" <<'JSON'
+[{"id":1,"name":"Build","status":"completed","conclusion":"success","check_suite":{"id":9011},"app":{"slug":"github-actions"}},
+ {"id":2,"name":"Build","status":"completed","conclusion":"success","check_suite":{"id":777},"app":{"slug":"sonarcloud"}},
+ {"id":3,"name":"Build","status":"completed","conclusion":"success","app":{"slug":"codeql"}},
+ {"id":4,"name":"Build","status":"completed","conclusion":"success","check_suite":{"id":null}},
+ {"id":5,"name":"Lint / lint","status":"in_progress","conclusion":null,"check_suite":{"id":9011},"app":{"slug":"github-actions"}}]
+JSON
+J=$(join_of "$WORK/jr.json" "$WORK/jc.json")
+chk "join: the two check runs of the run's suite are kept; a third-party suite, a check run with no suite and one with a null suite match nothing" "$(jq -c '[.[].id]' <<<"$J")" "[1,5]"
+chk "join: a job carries id, name, status, conclusion and its run's id, name, path, status and run_attempt" "$(jq -c '.[0]' <<<"$J")" '{"id":1,"name":"Build","status":"completed","conclusion":"success","run":{"id":11,"name":"CI build","path":".github/workflows/ci-build.yml","status":"completed","run_attempt":2}}'
+chk "join: a reusable-workflow job name ('caller / called') passes through unchanged" "$(jq -r '.[1].name' <<<"$J")" "Lint / lint"
+chk "join: a run with a null or missing check_suite_id is never matched (not even by a check run with no suite)" "$(jq -c '[.[] | .run.id] | unique' <<<"$J")" "[11]"
+chk "join: no runs, no jobs; no checks, no jobs" "$(join_of <(echo '[]') "$WORK/jc.json")$(join_of "$WORK/jr.json" <(echo '[]'))" "[][]"
+
+# the reads: a constant number, whatever the number of workflows
+extra_jobs() { jq -c '. + [range(100; 118) | {id: (3000 + .), name: "Job \(.)", status: "completed", conclusion: "success", run: {id: ., name: "Extra \(.)", status: "completed"}}]' "$FX/jobs.json" > "$FAKEGH/jobs.json"; }
+pubreset; snap 1 "$DONE"; publish
+READS4=$(grep -c . "$FAKEGH/requests.log"); CHK4=$(reqs 'check-runs?filter=latest'); RUNS4=$(reqs 'actions/runs?head_sha')
+chk "the verdict with 4 runs is success" "$(post_n 1 | cut -f1)" success
+pubreset; snap 1 "$DEFS $DONE | $EXTRA"; extra_jobs; publish
+chk "22 runs (the fixture's 4 and 18 more, each with a job): same verdict, success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+chk "22 runs: the number of billed reads equals that of 4 runs ($READS4)" "$(grep -c . "$FAKEGH/requests.log")" "$READS4"
+chk "22 runs: one check-run read and $RUNS4 run-list reads, as with 4 runs, and no jobs read" "$(reqs 'check-runs?filter=latest')/$(reqs 'actions/runs?head_sha')/$(reqs '/jobs')" "$CHK4/$RUNS4/0"
+chk "22 runs: all 22 runs' jobs reached the verdict (the 18 extra jobs and the 4 of the fixture)" "$(jq length "$WORK/pw/jobs.json")" 22
+# pagination: 250 more check runs in one suite, three pages of 100
+pubreset; snap 1 "$DONE"; jq -n '[range(1; 251) | {id: (7000 + .), name: "Matrix \(.)", status: "completed", conclusion: "success", check_suite: {id: 9011}, app: {slug: "github-actions"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "254 check runs: three pages of per_page=100 are read for the check runs" "$(reqs 'check-runs?filter=latest&per_page=100&page=')" 3
+chk "254 check runs: every page was joined (the 4 of the fixture and the 250 of suite 9011)" "$(jq length "$WORK/pw/jobs.json")" 254
+chk "254 check runs: the verdict is still success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+chk "the job records passed to the verdict carry the run's run_attempt" "$(jq -c '[.[].run.run_attempt] | unique' "$WORK/pw/jobs.json")" "[1]"
+# a required job's name from another suite does not satisfy it
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .run.id = 11 else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"; publish
+chk "a job named Test in another workflow's suite (ci-build.yml) does not satisfy ci-quality.yml:Test" "$(post_n 1 | cut -f1)/$(post_n 1 | cut -f2 | grep -c 'never reported: ci-quality.yml:Test')" "failure/1"
+pubreset; snap 1 "$DONE"; jq 'map(select(.name != "Test"))' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+printf '%s\n' '[{"id":9001,"name":"Test","status":"completed","conclusion":"success","check_suite":{"id":777},"app":{"slug":"sonarcloud"}},{"id":9002,"name":"Test","status":"completed","conclusion":"success","app":{"slug":"codeql"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "a third-party check named like a required job (Test, from another app's suite, or with no suite) is not accepted: failure 'never reported'" "$(post_n 1 | cut -f1)/$(post_n 1 | cut -f2 | grep -c 'never reported: ci-quality.yml:Test')/$RC" "failure/1/1"
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+printf '%s\n' '[{"id":9001,"name":"Test","status":"completed","conclusion":"success","check_suite":{"id":777},"app":{"slug":"sonarcloud"}}]' > "$FAKEGH/checks.extra.json"; publish
+chk "a third-party success cannot cover a failed required job of the same name" "$(post_n 1 | cut -f1)/$(post_n 1 | cut -f2 | grep -c 'Test (failure)')" "failure/1"
+
+echo "-- static: a re-run start is a pending and nothing else; the fallback stays silent when the API was unavailable --"
+for s in 'Let a burst' 'Read the profile' 'Validate the profile' 'Evaluate the commit'; do
+  grep -A3 -- "- name: $s" "$WORKFLOW" | grep -qF "if: \${{ env.RERUN_ONLY != 'true' }}" && ok "step '$s' is skipped on an admitted re-run start" || bad "step '$s' still runs on an admitted re-run start"
+done
+grep -qF "RERUN_ONLY: \${{ github.event_name == 'workflow_run' && github.event.action == 'in_progress' }}" "$WORKFLOW" && ok "RERUN_ONLY is exactly workflow_run + in_progress" || bad "RERUN_ONLY is not workflow_run + in_progress"
+FBIF=$(grep -A8 -- '- name: Publish a failure status when no verdict' "$WORKFLOW" | grep '^        if:')
+{ grep -qF "steps.publish.outputs.unavailable != 'true'" <<<"$FBIF" && grep -qF "steps.early.outputs.unavailable != 'true'" <<<"$FBIF" && grep -qF "steps.publish.outputs.published != 'true'" <<<"$FBIF"; } \
+  && ok "the failure fallback does not run after an unavailable API (publisher or early step)" || bad "the failure fallback can still write failure after an unavailable API: $FBIF"
+
+pubreset
 
 echo "-- static: the writer step, the concurrency block --"
 step_line2() { grep -n -- "- name: $1" "$WORKFLOW" | head -1 | cut -d: -f1; }
@@ -848,7 +1038,7 @@ sweep_sha 11 "$DONE"; sweep_sha 12 "$DONE"
 echo retry429 > "$FAKEGH/by/$(sha_n 11)/limits"; echo retry429 > "$FAKEGH/by/$(sha_n 12)/limits"
 sweep API_RETRY_BUDGET_SECONDS=10 CI_GATE_SLEEP=true
 chk "the first commit (default branch) waits out its 429 (7 s of 10) and is judged" "$(last_for 12)" success
-chk "the second commit's 429 would pass the shared budget (14 s > 10): it is not judged; the failure fallback writes failure, never a pass; the sweep fails" "$(count_for 11)/$(last_for 11)/$RC" "1/failure/1"
+chk "the second commit's 429 would pass the shared budget (14 s > 10): it is not judged; pending is written, never failure and never a pass; the sweep stops and fails" "$(count_for 11)/$(last_for 11)/$RC" "1/pending/1"
 grep -q '7s of the 10s retry budget spent (next wait 7s)' <<< "$SOUT" \
   && ok "the refusal names the budget already spent by the earlier commit" || bad "the second publisher did not see the shared ledger"
 pubreset; set_pulls "1 $T1 11"; set_default 12
@@ -901,23 +1091,23 @@ chk "the oldest two pull requests are the ones skipped" "$(count_for 2)$(count_f
 echo "-- one SHA's error does not stop the others; the sweep still exits non-zero --"
 pubreset; set_pulls "1 2026-11-17T10:03:00Z 12" "2 2026-11-17T10:02:00Z 13" "3 2026-11-17T10:01:00Z 15"; set_default 14
 for i in 12 13 14 15; do sweep_sha "$i" "$DONE"; done
-touch "$FAKEGH/by/$(sha_n 13)/fail.1"
+echo perm403 > "$FAKEGH/by/$(sha_n 13)/limits"
 sweep
-chk "the SHA whose runs could not be read gets a failure status" "$(last_for 13)" failure
+chk "the SHA whose runs could not be read (a permissions 403: a real error) gets a failure status" "$(last_for 13)" failure
 chk "the SHAs before and after it are still evaluated (12, 14, 15 success)" "$(last_for 12) $(last_for 14) $(last_for 15)" "success success success"
 chk "one SHA's API error: the sweep exits non-zero" "$RC" 1
 grep -qF "| \`$(sha_n 13 | cut -c1-12)\` | PR #2 | error |" "$WORK/gss" && ok "the table marks it as an error" || bad "the table does not mark the error"
 pubreset; set_pulls "1 $T1 12"; set_default 14
 for i in 12 14; do sweep_sha "$i" "$DONE"; done
-touch "$FAKEGH/failpulls"
+touch "$FAKEGH/perm403pulls"
 sweep
-chk "the pull request listing fails: the default branch head is still evaluated" "$(last_for 14)" success
+chk "the pull request listing is refused (a permissions 403, a real error): the default branch head is still evaluated" "$(last_for 14)" success
 chk "the pull request listing fails: exit non-zero and a loud error" "$RC/$(grep -c '^::error::ci-gate-sweep: could not list the open pull requests' <<<"$SOUT")" "1/1"
 pubreset; set_pulls "1 $T1 12"; set_default 14
 for i in 12 14; do sweep_sha "$i" "$DONE"; done
-touch "$FAKEGH/faildefault"
+touch "$FAKEGH/perm403default"
 sweep
-chk "the default branch head is unreadable: the pull request is still evaluated" "$(last_for 12)" success
+chk "the default branch head is refused (a real error): the pull request is still evaluated" "$(last_for 12)" success
 chk "the default branch head is unreadable: exit non-zero and a loud error" "$RC/$(grep -c '^::error::ci-gate-sweep: could not read the default branch head' <<<"$SOUT")" "1/1"
 pubreset; set_pulls; set_default 14; sweep_sha 14 "$DONE"
 sweep
@@ -936,7 +1126,7 @@ chk "first sweep, context 'CI / gate': two SHAs, two success POSTs" "$(grep -c .
 chk "first sweep: every status is under the context 'CI / gate'" "$(cut -f2 "$FAKEGH/status.log" | sort -u)" "CI / gate"
 : > "$FAKEGH/posts.log"
 sweep CONTEXT='CI / gate'
-chk "second sweep, nothing changed: no POST at all" "$(grep -c . "$FAKEGH/posts.log" || true)" 0
+chk "second sweep, nothing changed: no POST at all" "$(nposts)" 0
 chk "second sweep: both writes skipped and logged" "$(grep -c 'write skipped' <<<"$SOUT")" 2
 chk "second sweep: both SHAs still reported success, exit 0" "$(grep -c '| success | all 3 required checks passed |' "$WORK/gss")/$RC" "2/0"
 sweep_sha 12 "$DONE" "$TESTFAIL"; : > "$FAKEGH/posts.log"
@@ -949,20 +1139,56 @@ pubreset; set_pulls "1 $T1 1" "2 $T1 3"; set_default 2
 sweep_sha 1 "$DONE"; sweep_sha 2 "$DONE"; sweep_sha 3 "$DONE"
 for _ in 1 2 3 4 5; do echo '429 Too Many Requests|Retry-After: 3'; done > "$FAKEGH/ratelimit"
 sweep CI_GATE_SLEEP="$RL/sleep" CI_GATE_CLOCK="$RL/clock"
-chk "rate limited on the first head: exit 1, 5 attempts, nothing written" "$RC/$(attempts)/$([ -s "$FAKEGH/posts.log" ] && echo posted || echo none)" "1/5/none"
-grep -q '| rate limited | skipped | 2 not evaluated: rate limited |' "$WORK/gss" && ok "the table lists the 2 heads left for the next sweep" || bad "the table does not list the heads left by the rate limit"
-grep -q 'rate limited; the 2 remaining head SHA(s) were NOT evaluated' <<<"$SOUT" && ok "the sweep warns that it stopped" || bad "no warning for the stopped sweep"
+chk "rate limited on the first head (5 attempts), the pending then written: exit 1, 6 attempts, one pending, never failure" "$RC/$(attempts)/$(cut -f1 "$FAKEGH/posts.log" | paste -sd, -)" "1/6/pending"
+grep -q '| API unavailable | skipped | 2 not evaluated: API unavailable |' "$WORK/gss" && ok "the table lists the 2 heads left for the next sweep" || bad "the table does not list the heads left by the outage"
+for i in 2 3; do grep -qF "| \`$(sha_n $i | cut -c1-12)\` |" "$WORK/gss" && ok "the table names the head $i that was not evaluated" || bad "the table does not name the head $i"; done
+grep -q 'the 2 remaining head SHA(s) were NOT evaluated' <<<"$SOUT" && ok "the sweep warns that it stopped" || bad "no warning for the stopped sweep"
 grep -qF '(tamper guard)' "$WORK/gss" && bad "silence: the throttled head heads no pull request, yet a tamper row was written" || ok "silence: no tamper row for a throttled head that heads no pull request"
 pubreset; set_pulls "1 $T1 1" "2 $T1 3"; set_default 2
 sweep_sha 1 "$DONE"; sweep_sha 2 "$DONE"; sweep_sha 3 "$DONE"
 echo '429 Too Many Requests|Retry-After: 3' > "$FAKEGH/ratelimit"
 sweep CI_GATE_SLEEP="$RL/sleep" CI_GATE_CLOCK="$RL/clock"
-chk "control: rate limited once and recovered: all 3 heads written, exit 0" "$(grep -c . "$FAKEGH/posts.log")/$RC/$(grep -c 'not evaluated: rate limited' "$WORK/gss")" "3/0/0"
+chk "control: rate limited once and recovered: all 3 heads written, exit 0" "$(grep -c . "$FAKEGH/posts.log")/$RC/$(grep -c 'not evaluated: API unavailable' "$WORK/gss")" "3/0/0"
 pubreset; set_pulls "1 $T1 1"; set_default 1
 sweep_sha 1 "$DONE"
 for _ in 1 2 3 4 5; do echo '429 Too Many Requests|Retry-After: 3'; done > "$FAKEGH/ratelimit"
 sweep CI_GATE_SLEEP="$RL/sleep" CI_GATE_CLOCK="$RL/clock"
-grep -qF '(tamper guard) | skipped | not evaluated: rate limited |' "$WORK/gss" && ok "firing: the throttled head heads PR #1, so its tamper guard is listed as not evaluated" || bad "firing: the throttled head's tamper guard is not listed as not evaluated"
+grep -qF '(tamper guard) | skipped | not evaluated: API unavailable |' "$WORK/gss" && ok "firing: the throttled head heads PR #1, so its tamper guard is listed as not evaluated" || bad "firing: the throttled head's tamper guard is not listed as not evaluated"
+pubreset
+
+echo "-- a sweep stops at the first unavailable read or publisher outage: pending, never failure, stays red --"
+# Heads are evaluated default branch first (sha 2), then the pull requests newest first.
+sweep_outage_setup() { pubreset; set_pulls "1 $T1 1" "2 2026-11-17T09:00:00Z 3"; set_default 2; sweep_sha 1 "$DONE"; sweep_sha 2 "$DONE"; sweep_sha 3 "$DONE"; }
+sweep_outage_setup; echo s503 > "$FAKEGH/by/$(sha_n 2)/limits"
+sweep
+chk "a 5xx on the first head's runs (not a rate limit): its pending is written, the sweep stops and exits 1" "$(count_for 2)/$(last_for 2)/$RC" "1/pending/1"
+chk "the other two heads are not evaluated (no write at all) and never get a failure" "$(count_for 1)$(count_for 3)/$(grep -c failure "$FAKEGH/posts.log" || true)" "00/0"
+grep -q '| API unavailable | skipped | 2 not evaluated: API unavailable |' "$WORK/gss" && ok "the table says 2 heads were not evaluated" || bad "the table does not say that 2 heads were not evaluated"
+for i in 1 3; do grep -qF "| \`$(sha_n $i | cut -c1-12)\` |" "$WORK/gss" && ok "the table names head $i as not evaluated" || bad "the table does not name head $i"; done
+grep -q 'the sweep STOPS' <<<"$SOUT" && ok "the sweep says it stopped" || bad "the sweep does not say it stopped"
+sweep_outage_setup; echo s503 > "$FAKEGH/by/$(sha_n 2)/limits"; touch "$FAKEGH/failpost"
+sweep
+chk "the 5xx, and the pending cannot be written either: exit 1, no write, no failure" "$(nposts)/$RC" "0/1"
+grep -qF '| default branch | error | API unavailable; pending not confirmed |' "$WORK/gss" && ok "the row says 'pending not confirmed' (the outcome of the write is unknown)" || bad "the row does not say 'pending not confirmed'"
+sweep_outage_setup; echo s503 > "$FAKEGH/by/$(sha_n 2)/limits"; echo '422 Unprocessable Entity' > "$FAKEGH/ratelimit"
+sweep
+grep -qF '| default branch | error | API unavailable; pending refused by GitHub, nothing written |' "$WORK/gss" && ok "GitHub rejected the pending write: the row says 'pending refused', not 'not confirmed'" || bad "the rejected pending is not named as refused"
+chk "a rejected pending is not a failure either: no write, the sweep stops, exit 1" "$(nposts)/$RC" "0/1"
+sweep_outage_setup; echo perm403 > "$FAKEGH/by/$(sha_n 2)/limits"
+sweep
+chk "control: a permissions 403 is a real error, the head fails and the sweep goes on to the others" "$(last_for 2)/$(last_for 1)/$(last_for 3)/$RC" "failure/success/success/1"
+# the sweep's own reads
+sweep_outage_setup; touch "$FAKEGH/failpulls"
+sweep
+chk "the open pull request listing is unavailable (a 5xx): the sweep stops at once, no head is evaluated, nothing is written, exit 1" "$(nposts)/$RC" "0/1"
+grep -qF '| GitHub API unavailable | skipped | the open pull request listing; nothing further read or evaluated |' "$WORK/gss" && ok "the table names the listing that was unavailable" || bad "the table does not name the unavailable listing"
+grep -qF "| \`$(sha_n 2 | cut -c1-12)\` | default branch | skipped | not evaluated: API unavailable |" "$WORK/gss" && ok "the known default branch head is named as not evaluated" || bad "the known head is not named"
+sweep_outage_setup; touch "$FAKEGH/faildefault"
+sweep
+chk "the default branch lookup is unavailable (a 5xx): the sweep stops at once, nothing is written, exit 1" "$(nposts)/$RC" "0/1"
+sweep_outage_setup; echo retry429 > "$FAKEGH/limits"
+sweep API_RETRY_BUDGET_SECONDS=0
+chk "the first read is rate limited past the budget: the sweep stops at once, nothing is written, exit 1" "$(nposts)/$RC" "0/1"
 pubreset
 
 echo "-- the sweep runs the tamper guard publisher for each pull request head (Silence, Firing, mutants) --"
@@ -990,7 +1216,7 @@ tcase_firing && ok "a tamper publisher that could not publish is an error row an
 tcase_absent && ok "a suite without the tamper publisher: the sweep runs as before" || bad "the sweep needs the tamper publisher (rc=$RC)"
 cp "$SWEEP_UT" "$WORK/sweep.orig"
 tmutant() { # <case> <what> <old> <new>
-  python3 -c 'import sys; s=open(sys.argv[1]).read(); assert s.count(sys.argv[2])==1; open(sys.argv[4],"w").write(s.replace(sys.argv[2],sys.argv[3]))' "$WORK/sweep.orig" "$3" "$4" "$SWEEP_UT" \
+  perl -e 'local $/; open(F, "<", $ARGV[0]) or die "cannot read\n"; $s = <F>; close F; $o = $ARGV[1]; $n = $ARGV[3]; $c = 0; $i = -1; $c++ while ($i = index($s, $o, $i + 1)) >= 0; die "pattern not unique\n" if $c != 1; $i = index($s, $o); substr($s, $i, length $o) = $n; open(G, ">", $ARGV[2]) or die "cannot write\n"; print G $s; close G' "$WORK/sweep.orig" "$3" "$SWEEP_UT" "$4" \
     || { bad "sweep mutant '$2': anchor not found"; cp "$WORK/sweep.orig" "$SWEEP_UT"; return; }
   if "$1" > /dev/null 2>&1; then bad "sweep mutant survived: $2"; else ok "sweep mutant killed: $2 (by $1)"; fi
   cp "$WORK/sweep.orig" "$SWEEP_UT"
@@ -1040,7 +1266,7 @@ for ev in pull_request schedule workflow_dispatch; do
 done
 L_QUIET=$(grep -n -- '- name: Let a burst of workflow_run events settle' "$WORKFLOW" | cut -d: -f1)
 L_RD=$(grep -n -- '- name: Read the profile and the verdict scripts' "$WORKFLOW" | cut -d: -f1)
-L_PD=$(grep -n -- '- name: Mark a started or re-run' "$WORKFLOW" | cut -d: -f1)
+L_PD=$(grep -n -- '- name: Mark a re-run workflow pending' "$WORKFLOW" | cut -d: -f1)
 { [ -n "$L_QUIET" ] && [ "$L_PD" -lt "$L_QUIET" ] && [ "$L_QUIET" -lt "$L_RD" ]; } \
   && ok "the quiet step sits after the early pending and before the first suite read" || bad "the quiet step is misplaced ($L_PD/$L_QUIET/$L_RD)"
 ! grep -q 'gh ' "$WORK/quiet.sh" && ok "the quiet step makes no API call" || bad "the quiet step calls gh"
@@ -1077,13 +1303,13 @@ rpc() { [ -f "$WORK/rp/$1" ] && grep -c "${2:-.}" "$WORK/rp/$1" || echo 0; }
 rp_landed() { [ -f "$WORK/rp/tmp/ci-gate-suite/profiles/ci-gate/example/.github.json" ] && echo yes || echo no; }
 rp_run fail
 chk "git refused: a .github repository's profile is read through the contents API from profiles/ci-gate/example/.github.json and lands under the owner" \
-  "$RC/$(rpc fetched '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)" "0/1/9/yes"
+  "$RC/$(rpc fetched '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)" "0/1/10/yes"
 rp_run ok
-chk "git works: one fetch of the pinned commit, all nine files read from it, no contents-API call, the profile lands under the owner" \
-  "$RC/$(rpc gitfetch)/$(rpc gitfetch "github.com/hyperpolymath/proven-cicd-and-workflows $(printf 'c%.0s' $(seq 40))")/$(rpc gitread)/$(rpc gitread '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)/$(grep -c 'via git' "$WORK/rp/out")" "0/1/1/9/1/0/yes/1"
+chk "git works: one fetch of the pinned commit, all ten files read from it, no contents-API call, the profile lands under the owner" \
+  "$RC/$(rpc gitfetch)/$(rpc gitfetch "github.com/hyperpolymath/proven-cicd-and-workflows $(printf 'c%.0s' $(seq 40))")/$(rpc gitread)/$(rpc gitread '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)/$(grep -c 'via git' "$WORK/rp/out")" "0/1/1/10/1/0/yes/1"
 rp_run wronghead
 chk "git fetched another commit than the pin: nothing is read from it, the contents API is used instead" \
-  "$RC/$(rpc gitread)/$(rpc fetched)/$(grep -c 'via api' "$WORK/rp/out")" "0/0/9/1"
+  "$RC/$(rpc gitread)/$(rpc fetched)/$(grep -c 'via api' "$WORK/rp/out")" "0/0/10/1"
 echo "== the publisher and the sweep refuse a malformed coordinate; a .github repository resolves =="
 jq '.repository = "example/.github"' "$FX/profile.json" > "$SUITE_DIR/profiles/ci-gate/example/.github.json"
 pubreset; snap 1 "$DONE"; publish REPO=example/.github
@@ -1223,10 +1449,12 @@ grep -qE '^  workflow_call:' "$WORKFLOW" && ! grep -qE '^  (push|pull_request|pu
 ! grep -qE '^[[:space:]]*(- )?uses:' "$WORKFLOW" && ok "ci-gate.yml uses no actions (nothing from the consumer or PR is checked out or run)" || bad "ci-gate.yml has a uses: line"
 ! grep -qE '^[[:space:]]*secrets:' "$WORKFLOW" "$TEMPLATE" && ok "no secrets: line in the reusable or the template" || bad "a secrets: line is present"
 grep -q "event_name" "$WORKFLOW" && grep -q "workflow_run" "$WORKFLOW" && ok "ci-gate.yml checks the event" || bad "ci-gate.yml does not check the event"
-REFUSE=$(sed -n "/- name: Refuse anything/,/- name: Mark a started/p" "$WORKFLOW")
+REFUSE=$(sed -n "/- name: Refuse anything/,/- name: Mark a re-run/p" "$WORKFLOW")
 grep -qE "workflow_run \| pull_request \| schedule \| workflow_dispatch\) ;;" <<<"$REFUSE" && grep -q "\*) echo .*exit 1 ;;" <<<"$REFUSE" \
   && ok "the refusal admits exactly workflow_run, pull_request, schedule and workflow_dispatch and fails on any other event" || bad "the event refusal is not workflow_run | schedule | workflow_dispatch only"
 grep -qE "^      pull-requests: read" "$WORKFLOW" && ok "ci-gate.yml asks for pull-requests: read (the sweep lists open pull requests)" || bad "ci-gate.yml does not ask for pull-requests: read"
+grep -qxF '      checks: read' "$WORKFLOW" && ok "ci-gate.yml asks for checks: read (the check-runs read)" || bad "ci-gate.yml does not ask for checks: read"
+grep -q 'fetch profiles/ci-gate/join-checks.jq' "$WORKFLOW" && ok "ci-gate.yml fetches the join program from the suite" || bad "ci-gate.yml does not fetch join-checks.jq"
 grep -q "fetch scripts/ci-gate-sweep.sh" "$WORKFLOW" && grep -q "scripts/ci-gate-sweep.sh" <(sed -n "/- name: Evaluate the commit/,/- name: Publish a failure/p" "$WORKFLOW") \
   && ok "ci-gate.yml fetches the sweep script and runs it for events other than workflow_run" || bad "ci-gate.yml does not fetch or run the sweep script"
 grep -q "fetch scripts/ci-gate-publish.sh" "$WORKFLOW" && ok "ci-gate.yml fetches the publisher from the suite" || bad "ci-gate.yml does not fetch ci-gate-publish.sh"
@@ -1244,12 +1472,15 @@ for spec in 0:0 30:0 50:0 51:1 60:1 999999999999999999999999:1; do
 done
 # Template: workflow_run main path; pull_request only as the permanent gate-pr job (pr_start_ok).
 tpl_code() { grep -vE '^[[:space:]]*#' "$1"; }
+# The exact `if:` of the caller's main job: the gate's own runs are excluded, and `in_progress` is admitted
+# only for a re-run (run_attempt > 1), so a first attempt is filtered before any job starts.
+GATE_IF="    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1)))"
 # A pull_request trigger is allowed ONLY together with a same-repo-only gate-pr job
 # and a main job that does not also run on pull_request. pr_start_ok <code-lines-fn> <file>
 pr_start_ok() {
   local code=$1 file=$2
   "$code" "$file" | grep -qE '^  pull_request:' || return 1
-  "$code" "$file" | grep -qE "^    if: github.event_name != 'pull_request' && \(github.event_name != 'workflow_run' \|\| github.event.workflow_run.name != 'CI gate'\)" || return 1
+  "$code" "$file" | grep -qxF "$GATE_IF" || return 1
   "$code" "$file" | grep -qE "^    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository$" || return 1
   "$code" "$file" | grep -qE '^  gate-pr:' || return 1
   grep -q 'permanent\|The pull_request start' "$file" || return 1
@@ -1267,7 +1498,11 @@ tpl_code "$TEMPLATE" | grep -qE 'uses: hyperpolymath/proven-cicd-and-workflows/\
 tpl_code "$TEMPLATE" | grep -qE '^  schedule:' && tpl_code "$TEMPLATE" | grep -qE '^    - cron: ' && ok "template has the schedule trigger" || bad "template has no schedule trigger"
 tpl_code "$TEMPLATE" | grep -qE '^  workflow_dispatch:' && ok "template has the workflow_dispatch trigger" || bad "template has no workflow_dispatch trigger"
 tpl_code "$TEMPLATE" | grep -qE '^  pull-requests: read' && ok "template grants pull-requests: read" || bad "template does not grant pull-requests: read"
-tpl_code "$TEMPLATE" | grep -qE "^    if: github.event_name != 'pull_request' && \(github.event_name != 'workflow_run' \|\| github.event.workflow_run.name != 'CI gate'\)" && ok "template excludes the gate's own workflow_run events and pull_request from the main job" || bad "template main job if: is wrong"
+tpl_code "$TEMPLATE" | grep -qxF "$GATE_IF" && ok "template main job if: excludes pull_request and the gate's own runs, and admits in_progress only for run_attempt > 1 (exact text)" || bad "template main job if: is wrong"
+tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_code "$TEMPLATE" | grep -q 'requested' \
+  && ok "template workflow_run types are exactly [completed, in_progress] (GitHub sends no 'requested' for a re-run, so it is not added)" || bad "template workflow_run types are not exactly [completed, in_progress]"
+tpl_code "$FX/bad-template.yml" | grep -qxF "$GATE_IF" && bad "control: the planted bad template passes the exact if:" || ok "control: the exact if: check rejects the planted bad template"
+tpl_code "$TEMPLATE" | grep -qxF '  checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"
 tpl_code "$TEMPLATE" | grep -qE '^  gate:' && ok "template job id is gate" || bad "template job id is not gate"
 tpl_code "$TEMPLATE" | grep -qE 'context: *"CI/gate"' && ok "template publishes CI/gate" || bad "template does not publish CI/gate"
 
@@ -1280,6 +1515,9 @@ self_code | grep -qE '^name: CI gate$' && ok "its workflow name is CI gate (the 
 self_code | grep -qE '^    uses: \./\.github/workflows/ci-gate\.yml$' && ok "it calls the local reusable, so the gate runs at the suite's own default-branch commit" || bad "it does not call ./.github/workflows/ci-gate.yml"
 self_code | grep -qE 'context: *"CI / gate"' && ok "it publishes the context the suite's main ruleset requires (CI / gate)" || bad "it does not publish CI / gate"
 self_code | grep -qE '^  gate:' && ok "its job id is gate" || bad "its job id is not gate"
+self_code | grep -qxF "$GATE_IF" && ok "its main job if: is the template's, exactly (in_progress only for a re-run)" || bad "its main job if: differs from the template's"
+self_code | grep -qxF '    types: [completed, in_progress]' && ok "its workflow_run types are exactly [completed, in_progress]" || bad "its workflow_run types are not exactly [completed, in_progress]"
+self_code | grep -qxF '  checks: read' && ok "it grants checks: read" || bad "it does not grant checks: read"
 pr_start_ok self_code "$SELF" && ok "the suite's caller: pull_request appears only as the gate-pr job" || bad "the suite's caller: the gate-pr shape is wrong"
 self_code | grep -qE '^[[:space:]]*concurrency:' && bad "the suite's caller has a concurrency block" || ok "the suite's caller has no concurrency block"
 NAMED=$(sed -n 's/^    workflows: \[\(.*\)\]$/\1/p' "$SELF" | tr ',' '\n' | sed 's/^ *"//; s/" *$//' | sort)
