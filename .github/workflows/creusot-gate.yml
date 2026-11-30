@@ -311,10 +311,12 @@ jobs:
           EXPECTED_REPOSITORY: ${{ steps.suite.outputs.repository }}
         run: bash .cicd-suite/scripts/verify-suite-checkout.sh
       - name: Install the nightly Creusot ${{ inputs.creusot_version }} is built against
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-08-04 (v1)
-        with:
-          toolchain: ${{ inputs.rust_nightly }}
-          components: rustfmt, rustc-dev, llvm-tools
+        env:
+          CREUSOT_NIGHTLY: ${{ inputs.rust_nightly }}
+        run: |
+          rustup toolchain install --profile minimal --no-self-update \
+            --component rustfmt --component rustc-dev --component llvm-tools -- "$CREUSOT_NIGHTLY"
+          rustup default -- "$CREUSOT_NIGHTLY"
       - name: Install opam and Creusot's system dependencies
         run: |
           set -euo pipefail
