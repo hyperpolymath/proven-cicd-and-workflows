@@ -577,21 +577,21 @@ callers that cannot start (retired `pull_request_target` guard caller; callers p
 longer reachable). Producer fixes are Sonnet PRs; ruleset edits are the owner's
 (standards' `scripts/retire-phantom-contexts.sh`, report-only unless the owner passes `--apply`).
 
-*Order, and a deadlock the ruled order creates.* The ruling (2026-11-30) puts rulesets and phantom
+*Order (owner ruling 2026-11-30, second ruling the same day).* The first ruling put rulesets and phantom
 retirement *after* the canary evidence. For the gate ruleset that is right. But a phantom that is
 not the gate context (proven-tests-and-benches #114 waits on 16 of them) blocks *every* PR on that
 branch, including the S8 caller PR that must merge before the gate can show a green run on the
 default branch -- so the canary evidence can never arrive. (A missing `CI/gate` alone does not
-deadlock: the caller PR's own `gate-pr` job posts it.) Proposed refinement, *pending the owner's
-confirmation through the hub*:
+deadlock: the caller PR's own `gate-pr` job posts it.) *Owner ruling 2026-11-30: two phases, as follows*
+(confirmed through the hub):
 
 . *Phase 1, before canary*: retire the phantoms that are *not* the gate context. This only removes
   requirements that nothing can ever satisfy; it adds none and weakens no running check.
 . Merge the S8 caller PR; collect the canary evidence (4.3).
 . *Phase 2, after canary*: add the one-context gate ruleset (Appendix C).
 
-Without the refinement, repositories with non-gate phantoms stay blocked and are reported
-CI-BROKEN `Phantom` until the owner acts.
+Phantom retirement in phase 1 is limited to contexts no profile will produce; the gate context is
+never retired on a pilot (Appendix C).
 
 == 5. Pilot cohort (15 repositories)
 
@@ -660,8 +660,8 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 . Grant read API access to the pilot repositories (ruled: the hub attaches them and runs the evidence exports in Appendix A; this
   session's `add_repo` was refused; without it S1, S7 and H1 cannot read live evidence), or create
   a fine-grained read-only token as a secret in cicd-squabbler for a scheduled sweep.
-. Per pilot repository, after the canary evidence: set the ruleset to require exactly the one gate
-  context; retire phantom contexts (standards `retire-phantom-contexts.sh --apply`).
+. Per pilot repository: phase 1, before the canary, retire the non-gate phantom contexts (standards
+  `retire-phantom-contexts.sh --context ... --apply`); phase 2, after the canary evidence, add the one-context gate ruleset (ruled 2026-11-30, 4.4).
 . Cut the pending tags (v0.1.0 `ee40ae1`, v0.1.1 `95db2ad`, v0.1.2 `9009d1d`) so callers pin a
   named release.
 . Apply `gate-change-approved` on S5 and S6 PRs (they touch gate files). Agents never apply it.
@@ -794,14 +794,14 @@ repaired (#175), and advisory-autofix phase 1, which is a scheduled audit that o
 and is advisory only (#153). No new test categories.
 
 [appendix]
-== Pilot rulesets and phantom retirement (owner applies, after canary evidence)
+== Pilot rulesets and phantom retirement (owner applies; ruled order: phantoms first, gate after canary)
 
-Precondition per repository: the profile entry for every required check carries canary evidence
+Precondition for step 1 (the gate ruleset) per repository: the profile entry for every required check carries canary evidence
 (4.3), the caller sits on the default branch, and the gate context has posted `success` on the
-default-branch head. Only then:
+default-branch head. Step 2 has no canary precondition (see the ruling below).
 
-If the owner confirms the two-phase refinement in 4.4, step 2 below (non-gate phantoms only) runs
-*first*, before the caller PR and the canary; step 1 stays after the canary. If a repository's
+Owner ruling 2026-11-30 (4.4): step 2 below (non-gate phantoms only) runs *first*, before the caller
+PR and the canary; step 1 runs after the canary evidence. If a repository's
 Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds nothing for that repository.
 
 *1. Add one gate ruleset* (a separate ruleset, so Branch-Floor stays as canon defines it):
