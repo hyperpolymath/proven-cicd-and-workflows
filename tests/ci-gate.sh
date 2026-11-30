@@ -244,8 +244,8 @@ echo "== publisher: fake gh, settle guard, status writes =="
 PUBLISH="$ROOT/scripts/ci-gate-publish.sh"
 SUITE_DIR="$WORK/suite"; FAKEGH="$WORK/stub"
 mkdir -p "$SUITE_DIR/scripts" "$SUITE_DIR/profiles/ci-gate/example" "$FAKEGH/bin"
-cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$PUBLISH" "$SUITE_DIR/scripts/"
-cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$ROOT"/profiles/ci-gate/join-checks.jq "$SUITE_DIR/profiles/ci-gate/"
+cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/ci-gate-base-evidence.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$PUBLISH" "$SUITE_DIR/scripts/"
+cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$ROOT"/profiles/ci-gate/join-checks.jq "$ROOT"/profiles/ci-gate/signature.jq "$SUITE_DIR/profiles/ci-gate/"
 cp "$FX/profile.json" "$SUITE_DIR/profiles/ci-gate/example/repo.json"
 cat > "$FAKEGH/bin/gh" <<'FAKEGH_EOF'
 #!/usr/bin/env bash
