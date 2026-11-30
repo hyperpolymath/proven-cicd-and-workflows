@@ -336,10 +336,15 @@ For pull request `p` with head `H`, base branch `B`, base tip `T` and merge base
   under `/home/runner`, timestamps and SHAs masked) and, where the run reports them, the identities
   of the individual failing tests (from the umbrella's parsed TAP or count output, or the
   job's test report). Used only to separate "same failure as base" from "new failure in an
-  already-red check". A signature is *strong* if it holds at least one individual failure
-  identity (a failing test name or a non-empty annotation message), otherwise *weak* (step names
-  only). Two weak signatures are never treated as equal: equal step names prove nothing about which
-  tests failed.
+  already-red check". A signature is *strong* only if it is *complete*: the run reports a count of
+  failing tests `n > 0` and exactly `n` distinct failing-test identities (TAP `not ok` lines, the
+  umbrella's parsed count output, or a test report), so every failure is named. Annotation
+  messages alone never make a signature strong -- one generic "tests failed" annotation can hide a
+  second failing test. Anything else is *weak*. Inheritance (`s ~ s'`) holds only when both
+  signatures are strong and the head's failing-identity set is a subset of the base's; then every
+  failure on the head is also on the base. A weak signature on either side never establishes
+  inheritance: the gate blocks, and the only way through is fixing the base at source or an
+  explicit owner waiver (Option 2's ledger entry, used for that check alone).
 * *Mergeability*: `mergeable`, `mergeable_state`, review decision, unresolved threads, labels,
   draft flag, author, linked issues, other open PRs from the same head branch or with the same
   head tree.
@@ -359,10 +364,10 @@ unconditional and every record still gets exactly one verdict (or `Unsettled`, 3
 
 Two helper sets, for each `c ∈ R(p)`:
 
-* `cured(c)` iff `obs(H,c) = Fail(s)`, `obs(M,c) = Fail(s)` and `obs(T,c) = Pass`: the head carries
+* `cured(c)` iff `obs(H,c) = Fail(s)`, `obs(M,c) = Fail(s')` with `s ~ s'` (3.2), and `obs(T,c) = Pass`: the head carries
   a failure the base has since fixed.
 * `introduced(c)` iff `obs(H,c) = Fail(s)`, not `cured(c)`, and either `obs(T,c) = Pass`, or
-  `obs(T,c) = Fail(s')` with `s ≠ s'` or with either signature weak.
+  `obs(T,c) = Fail(s')` without `s ~ s'` (a new or unprovable failure inside an already-red check).
 
 . *SUPERSEDED/CONFUSED* if any of: `H` is an ancestor of `T` (content already landed); the PR's
   tree equals the base tree (empty diff); another open PR has the same head tree or the same head
@@ -381,8 +386,8 @@ Two helper sets, for each `c ∈ R(p)`:
   `startup_failure` (or zero jobs), the PR's diff touches that workflow's file, and the same
   workflow starts on `T`. PR-BROKEN outranks CI-BROKEN: the author's part is actionable now; the
   base part is the steward's anyway.
-. *CI-BROKEN* if some `c ∈ R(p)` has any of: `obs(H,c) = Fail(s)` and `obs(T,c) = Fail(s)` with
-  `s` strong (`Inherited`); `cured(c)` (`CuredOnBase`: action is "update the branch"); `c` has no
+. *CI-BROKEN* if some `c ∈ R(p)` has any of: `obs(H,c) = Fail(s)` and `obs(T,c) = Fail(s')` with
+  `s ~ s'` (`Inherited`); `cured(c)` (`CuredOnBase`: action is "update the branch"); `c` has no
   producer in any workflow on `B` (`Phantom`); `obs(T..M, c)` has no completed observation
   (`NeverOnBase`); `obs(H,c) = NotRun` while `obs(T,c) = Pass` and the producing workflow is
   path-filtered or conditional (`TriggerGap`); `obs(H,c) = Infra(k)` (`Infra k`), other than the
@@ -443,8 +448,8 @@ edit is PR-BROKEN; billing and runner start failures stay Infra. Section 3.3 is 
 . *Totality*: every evidence record maps to exactly one verdict (or `Unsettled` before its
   deadline). In Rust this is the exhaustive `match`; the fixture corpus covers every arm.
 . *Determinism*: same evidence → same verdict; the function reads no clock except `evidence_at`.
-. *No blame for the base*: if, for every failing `c`, `obs(T,c) = Fail(s)` and `obs(H,c) =
-  Fail(s)` with `s` strong, or `cured(c)`, the verdict is not PR-BROKEN.
+. *No blame for the base*: if, for every failing `c`, `obs(H,c) = Fail(s)`, `obs(T,c) =
+  Fail(s')` and `s ~ s'`, or `cured(c)`, the verdict is not PR-BROKEN.
 . *Replayable*: the archived evidence record alone (no API read) reproduces the verdict.
 . *Infra is never PR-BROKEN*, except `workflow-cannot-start` as defined in 3.3 (ruling on 3.5):
   `Billing`, `RunnerUnavailable`, `RateLimited` and `Timeout` never yield PR-BROKEN, and a
@@ -475,11 +480,11 @@ introduces" true at merge time:
 
 * *Option 1 -- most elegant (recommended)*: `ci-gate` gains a per-profile `"differential": true`.
   For each required check that fails on the head, the gate reads the same check at the base tip;
-  if it fails there with the *same strong signature* (3.2), the gate passes it with the description
+  if it fails there with an *inheriting signature* (`s ~ s'`, 3.2: both complete, head failures ⊆ base failures), the gate passes it with the description
   `inherited: <check> red on <base>@<sha7>` and the step summary lists it. Three guards:
   a *base-red budget* (an inherited failure older than 7 days on the base blocks again);
-  *strong signature equality* (a new failure inside a red check still blocks, and a weak signature
-  -- step names only, no failing-test identity or annotation message -- never establishes
+  *complete-signature inheritance* (a new failure inside a red check still blocks; a weak signature
+  -- no complete list of failing tests -- never establishes
   inheritance, so the gate blocks and the steward routes the base defect to S-work); and
   *freshness*: every `inherited:` success is tied to the base SHA it was judged against, and the
   gate's default-branch evaluator, which already runs on every completed workflow run of the
@@ -630,7 +635,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 |S3 |*Verdict module* in squabble-core (`verdict.rs`), map from `board::Reason` plus base evidence; `squabble verdict --json`. Conformance test reads the corpus at a pinned proven-cicd SHA. |6 h |All fixtures pass; mutation of any derivation step fails ≥ 1 fixture; `MergeabilityUnknown` no longer reachable as a verdict.
 |S4 |*Creusot contracts* for properties 3-5 on `verdict.rs`. |4 h |Creusot gate here green on squabbler; one planted violation refused.
 |S5 |*Canary evidence* in profiles: `canary` member, validator rules, negative controls. |3 h |`tests/ci-gate.sh` and new controls pass; existing 20 profiles still validate (member optional until wave 2).
-|S6 |*Differential `ci-gate`* (Option 1, behind `"differential": true`), signature compare, base-red budget. |8 h |Offline controls for inherited/same strong signature pass, new-sig block, weak-signature block, budget expiry, base-tip move re-evaluates `inherited:` statuses (green base flips them to failure), base unreadable → fail closed; enabled on proven-cicd only; one live PR evaluated.
+|S6 |*Differential `ci-gate`* (Option 1, behind `"differential": true`), signature compare, base-red budget. |8 h |Offline controls for complete-subset pass, new-test block, generic-annotation (weak) block, count ≠ identities block, budget expiry, base-tip move re-evaluates `inherited:` statuses (green base flips them to failure), base unreadable → fail closed; enabled on proven-cicd only; one live PR evaluated.
 |S7 |*Pilot phantom and start-failure report* per pilot repository (needs API access, see 6.3). |2 h |Table: ruleset contexts, producer present?, retired callers present?; handed to owner.
 |S8 |*Pilot rollout*: per pilot repo one draft PR: render `ci-gate.yml` via `ci-gate-caller.sh render`, add or repin `proven.yml` caller, write `.proven.toml` with D-grade categories and N/A reasons, delete the retired guard caller (a file deletion inside the PR, owner reviews). |1-2 h per repo |PR open as draft; `proven / verdict` and `CI/gate` both report on it; steward verdict READY, NEEDS-REVIEW or WAITING-ON-OWNER (not PR-BROKEN from our own change).
 |S9 |*Drift comparator* in squabbler `chains`: compare each caller with the template at its pin and the latest released pin; `squabble drift --json`. |4 h |Detects edited caller, stale pin, leftover guard caller, missing lock entry on fixtures; no writes.
