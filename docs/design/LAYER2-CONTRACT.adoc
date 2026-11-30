@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC-BY-SA-4.0
 = Layer-2 invocation contract (W49 S11)
 
-Status: *proposed*. The consumer side (`scripts/proven-kit-run.sh`, `tests/proven-kit-run.sh`) is implemented and tested against stub kits in this repository. The producer side (proven-tests-and-benches) does not implement it yet; see "What is not done".
+Status: *proposed*. The consumer side (`scripts/proven-kit-run.sh`, `tests/proven-kit-run.sh`) is implemented and tested against fake kits in this repository. The producer side (proven-tests-and-benches) does not implement it yet; see "What is not done".
 
 Design context: `docs/design/CI-PROGRAMME-2026-W49.adoc` section 2 (layering) and 6.1 S11. Layer 1 (standards) lists the test categories. Layer 2 (proven-tests-and-benches, PTB) executes a category and emits *counted evidence*. Layer 3 (this repository) composes: it decides which categories a repository needs and turns layer-2 results into a gate verdict. This contract is the line between 2 and 3. Layer 2 does not decide merge. Layer 3 does not execute categories it has handed down.
 

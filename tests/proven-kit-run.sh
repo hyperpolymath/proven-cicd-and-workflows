@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
-# Controls for scripts/proven-kit-run.sh (layer-2 contract, S11) against STUB kits. These prove the consumer's
+# Controls for scripts/proven-kit-run.sh (layer-2 contract, S11) against fake kits. These prove the consumer's
 # rules; they do not prove that PTB implements the contract (it does not yet). Example-based regression controls.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -10,7 +10,7 @@ pass=0 bad=0
 ok() { pass=$((pass + 1)); echo "ok   $*"; }
 no() { bad=$((bad + 1)); echo "FAIL $*"; }
 mkdir -p "$work/repo"
-# kit <stub body>: a kit whose kit/run runs the body ($1 category, --lang L, --root R, --report P are in $@)
+# kit <fake body>: a kit whose kit/run runs the body ($1 category, --lang L, --root R, --report P are in $@)
 kit() { rm -rf "$work/kit"; mkdir -p "$work/kit/kit"; printf '#!/usr/bin/env bash\ncat=$1; lang=$3; report=$7\n%s\n' "$1" > "$work/kit/kit/run"; chmod +x "$work/kit/kit/run"; }
 report() { # <executed> <passed> <failed> [schema] [category] [lang] [not_performed]
   printf '{"schema":"%s","category":"%s","lang":"%s","executed":%s,"passed":%s,"failed":%s,"skipped":0,"not_performed":%s}' "${4:-proven/test-report/v2}" "${5:-regression}" "${6:-rust}" "$1" "$2" "$3" "${7:-false}"
@@ -44,7 +44,7 @@ mkdir -p "$work/kit/kit"; printf '#!/usr/bin/env bash\nexit 0\n' > "$work/kit/ki
 kit "exit 0"; OUT=$(bash "$V" "$work/kit" 'Regression;rm' rust "$work/repo" "$work/out/r.json" 2>&1); RC=$?; expect 'a category with shell metacharacters is refused' 2 "not a standards category id"
 OUT=$(bash "$V" "$work/kit" regression rust "$work/nope" "$work/out/r.json" 2>&1); RC=$?; expect 'a missing root is refused' 2 "does not exist"
 OUT=$(bash "$V" a b 2>&1); RC=$?; expect 'usage error' 2 "usage"
-# the stub receives the documented argument vector
+# the fake kit receives the documented argument vector
 kit "printf '%s|%s|%s|%s' \"\$1\" \"\$2\" \"\$4\" \"\$6\" > '$work/argv'; printf '%s' '$(report 1 1 0)' > \"\$report\"; exit 0"; run
 [[ $(cat "$work/argv") == "regression|--lang|--root|--report" ]] && ok 'the kit is invoked as: kit/run <category> --lang <l> --root <d> --report <p>' || no "argument vector wrong: $(cat "$work/argv" 2>/dev/null)"
 echo "proven-kit-run: $pass passed, $bad failed"
