@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Layer-2 invocation contract (W49 S11)
+
+Status: *proposed*. The consumer side (`scripts/proven-kit-run.sh`, `tests/proven-kit-run.sh`) is implemented and tested against stub kits in this repository. The producer side (proven-tests-and-benches) does not implement it yet; see "What is not done".
+
+Design context: `docs/design/CI-PROGRAMME-2026-W49.adoc` section 2 (layering) and 6.1 S11. Layer 1 (standards) lists the test categories. Layer 2 (proven-tests-and-benches, PTB) executes a category and emits *counted evidence*. Layer 3 (this repository) composes: it decides which categories a repository needs and turns layer-2 results into a gate verdict. This contract is the line between 2 and 3. Layer 2 does not decide merge. Layer 3 does not execute categories it has handed down.
+
+== 1. Invocation
+
+[source,shell]
+----
+kit/run <category> --lang <lang> --root <dir> --report <path>
+----
+
+* `kit/run` is an executable at the root of a PTB checkout *pinned at a signed tag* (`kit-vX.Y.Z`; a full SHA is accepted for trials, never for a released caller).
+* `<category>` is a standards category id (`[a-z0-9-]+`, for example `unit`, `regression`, `e2e`, `reflexive`, `contract`, `drift`). `kit/run` must refuse an id it does not implement with exit 2 (never exit 0).
+* `<lang>` is a language the repository declares (or `all`); `<dir>` is the repository root (or the language root); `<path>` is where the report is written. `kit/run` writes nothing outside `<path>` and its own scratch space.
+
+== 2. Exit status (one meaning each)
+
+[cols="1,4",options="header"]
+|===
+|Exit |Meaning
+|0 |The category was *performed and passed*, and `<path>` holds a valid report with `executed > 0` and `failed = 0`.
+|1 |The category was performed and *failed* (`failed > 0`, or a check did not hold).
+|2 |*No check was performed*: unsupported category or language, missing tool, missing input, vacuous run. "Not performed" is never a pass, never a skip, never an N/A.
+|===
+
+Any other status is treated as 2. A kit that prints `SKIPPED` and exits 0 violates this contract (PTB's `scripts/ci-build.sh` does today; see below).
+
+== 3. Report (the members layer 3 reads)
+
+The report is JSON. Layer 3 reads exactly these members and refuses the report if any is missing or mistyped:
+
+[cols="1,1,4",options="header"]
+|===
+|Member |Type |Rule
+|`schema` |string |`proven/test-report/v2`. A v1 report (the shape PTB's framework writes today) is refused.
+|`category` |string |Equals the requested `<category>`.
+|`lang` |string |Equals the requested `<lang>`.
+|`executed` |integer |Number of checks actually run. Exit 0 requires `executed > 0` (no pass on absence, ER-A8).
+|`passed`, `failed`, `skipped` |integers |`executed = passed + failed`; `skipped` is reported separately and never counts as executed. Exit 0 requires `failed = 0`; exit 1 requires `failed > 0` or a named failure.
+|`not_performed` |boolean |`false` on exit 0 and 1. `true` is allowed only with exit 2.
+|===
+
+PTB's report may carry more members (for example its execution-truth fields); layer 3 ignores them. If PTB's own v2 uses other member names for these facts, PTB maps them to the names above in the report it hands to layer 3 (or the contract is amended here first; the contract is the single place the names live).
+
+== 4. What layer 3 does with the result
+
+`scripts/proven-kit-run.sh <kit-dir> <category> <lang> <root> <report>` runs the kit and exits:
+
+* 0: kit exit 0 *and* the report passes section 3 (executed > 0, failed = 0, names and types as above). A kit that exits 0 with a missing, v1, malformed, mismatched or zero-executed report is a *failure*, exit 1 (a pass nobody counted is not a pass).
+* 1: kit exit 1 with a valid failing report, or any contradiction between exit status and report.
+* 2: the kit says no check was performed (exit 2, or `not_performed: true`), or could not be started. The verdict treats 2 as a *failure* of the category; N/A and waivers remain the repository's own, written, expiring declarations in `.proven.toml`, never something a kit can grant.
+
+== 5. Pinning
+
+The umbrella `category` job (a later change) fetches PTB at the pin named in the caller (`ptb_pin`), checks that the pin is a signed tag object or an explicit trial SHA, and refuses a mutable ref (a branch name). The pin is data in the caller, not policy in the umbrella.
+
+== 6. What is not done (stated, not hidden)
+
+. *Producer side.* PTB has no `kit/run` on `main` today (its kit libraries for regression, drift, reflexive and E2E are in its draft PR #128, not merged), and its framework writes report schema v1, which its own v2 validator (`proven-evidence emit`) rejects (design 1.2). `ci-build.sh` exits 0 after printing `SKIPPED`. The precise PTB spec is handed to the PTB session by the hub.
+. *Umbrella wiring.* `proven.yml` and `tools/proven-gate` do not yet call `proven-kit-run.sh`; no category runs through PTB yet. The design's done-criterion for S11 ("one category runs in `proven.yml` through a PTB primitive at a pin, on proven-cicd and one pilot") is therefore *not met*.
+. *Category choice.* The design asks for whichever of regression or E2E lands in PTB first. Neither is on PTB `main`; `unit` is already run natively by the umbrella and would prove nothing about the contract.
