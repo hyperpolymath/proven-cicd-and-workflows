@@ -359,13 +359,16 @@ record gets exactly one verdict.
 . *PR-BROKEN* if some `c ∈ R(p)` has `obs(H,c) = Fail(s)` and either `obs(T,c) = Pass`, or
   `obs(T,c) = Fail(s')` with `s ≠ s'` (a new failure inside an already-red check). The
   `introduced` list names them. PR-BROKEN outranks CI-BROKEN: the author's part is actionable now;
-  the base part is the steward's anyway.
+  the base part is the steward's anyway. Also PR-BROKEN `workflow-cannot-start` (owner ruling on
+  3.5): a workflow run on `H` ended `startup_failure` (or zero jobs), the PR's diff touches that
+  workflow's file, and the same workflow starts on `T`.
 . *CI-BROKEN* if some `c ∈ R(p)` has any of: `obs(H,c) = Fail(s)` and `obs(T,c) = Fail(s)`
   (`Inherited`); `obs(M,c) = Fail` and `obs(T,c) = Pass` (`CuredOnBase`: action is "update the
   branch"); `c` has no producer in any workflow on `B` (`Phantom`); `obs(T..M, c)` has no
   completed observation (`NeverOnBase`); `obs(H,c) = NotRun` while `obs(T,c) = Pass` and the
   producing workflow is path-filtered or conditional (`TriggerGap`); `obs(H,c) = Infra(k)`
-  (`Infra k`). Per the owner's ruling, `Infra` is never PR-BROKEN.
+  (`Infra k`), other than the `workflow-cannot-start` case above. Billing, runner, rate-limit and
+  timeout causes are never PR-BROKEN.
 . *Pending*: if some required `c` is `Pending(since)` within its timeout, the sweep does not
   guess. See 3.4.
 . *WAITING-ON-OWNER* if every required check passes and the only blockers are owner-only acts:
@@ -391,9 +394,9 @@ their timeout has no settled verdict yet. Two options:
 * *Option B -- most dependable "exactly seven"*: fold it into NEEDS-REVIEW with blocker
   `checks-running`. Simpler for Haiku, but it lies slightly: nobody needs to review anything.
 
-Owner decision requested; A is assumed by the work packages.
+*Owner ruling 2026-11-30: Option A* (Unsettled with a deadline).
 
-=== 3.5 Edge the ruling leaves open (owner decision)
+=== 3.5 A start failure the PR caused (ruled)
 
 A PR that edits a workflow file so that it can no longer start causes a `startup_failure` that the
 PR introduced. The ruling says Infra is never PR-BROKEN. Two options:
@@ -404,6 +407,9 @@ PR introduced. The ruling says Infra is never PR-BROKEN. Two options:
   that workflow starts on `T`, classify PR-BROKEN `workflow-cannot-start`. Billing, runner and rate
   limits stay Infra unconditionally.
 
+*Owner ruling 2026-11-30: the refinement.* A `startup_failure` caused by the PR's own workflow
+edit is PR-BROKEN; billing and runner start failures stay Infra. Section 3.3 is written to it.
+
 === 3.6 Properties the implementation must prove or test
 
 . *Totality*: every evidence record maps to exactly one verdict (or `Unsettled` before its
@@ -411,7 +417,9 @@ PR introduced. The ruling says Infra is never PR-BROKEN. Two options:
 . *Determinism*: same evidence → same verdict; the function reads no clock except `evidence_at`.
 . *No blame for the base*: if `obs(T,c) = Fail(s)` and `obs(H,c) = Fail(s)` for every failing
   `c`, the verdict is not PR-BROKEN.
-. *Infra is never PR-BROKEN* (under the default of 3.5).
+. *Infra is never PR-BROKEN*, except `workflow-cannot-start` as defined in 3.3 (ruling on 3.5):
+  `Billing`, `RunnerUnavailable`, `RateLimited` and `Timeout` never yield PR-BROKEN, and a
+  `StartupFailure` yields it only when the PR's diff touches that workflow and it starts on `T`.
 . *No pass on absence*: READY implies every `c ∈ R(p)` has `obs(H,c) = Pass`.
 . *Monotone in fixes*: turning one failing head observation into `Pass`, all else equal, never
   moves a verdict from READY to anything else, and never from CI-BROKEN to PR-BROKEN.
@@ -451,7 +459,10 @@ introduces" true at merge time:
   and expire.
 * *Alternative path (out of the box)*: a *merge queue* (`merge_group`) runs required checks on the
   actual merge result, which removes `CuredOnBase` and staleness entirely; it does not by itself
-  handle inherited reds, so it complements Option 1 rather than replacing it. A further option is
+  handle inherited reds, so it complements Option 1 rather than replacing it. *Limit*: GitHub
+  offers merge queues only to organisation-owned repositories, so it is unavailable for repositories
+  under the hyperpolymath user account (standards `scripts/retire-phantom-contexts.sh` header); it
+  applies to organisation repositories such as metadatastician's only. A further option is
   the "not rocket science" rule taken to its end: when `main` goes red, the steward opens a revert
   PR of the culprit commit found by bisect over first-parent history, so the base is restored
   rather than routed around. Revert PRs need owner merges.
@@ -459,6 +470,9 @@ introduces" true at merge time:
 Security aspect: Option 1 lets a red check pass at merge; the guard is that the gate reads the base
 from the API at evaluation time on the default-branch evaluator, which a PR cannot edit (the tamper
 guard's argument). Standards has no differential rule yet; proposing one is listed in 6.5.
+
+*Owner ruling 2026-11-30: Option 1* (live differential, signature match, 7-day base-red budget),
+canaried on this repository first.
 
 == 4. Required checks: "required" never means "can never pass"
 
@@ -468,6 +482,13 @@ Each repository's ruleset requires *exactly one* context: the gate's (`CI/gate` 
 `estate-gate` later, changed by one pin and one name). Everything else is a profile entry the gate
 reads. Adding a check never touches a ruleset; a phantom can only exist in one place, and the
 steward checks that place daily.
+
+History, so nobody trips on it: the owner decided on 2026-11-17 to *retire* `CI/gate` (standards
+`scripts/retire-phantom-contexts.sh`, whose default target is `CI/gate`), because its publisher had
+not merged and 368 of 443 open PRs were stuck on it. The publisher has since merged here. For the
+pilot cohort the owner has ruled (2026-11-30) to keep one gate context per repository and retire
+the *other* phantoms, only after the canary evidence. So that script must never run on a pilot
+repository without explicit `--context` arguments (Appendix C).
 
 === 4.2 Required set per profile class
 
@@ -575,9 +596,8 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 
 === 6.3 Owner-only actions
 
-. Merge or reject this design; rule on 3.4 (Unsettled) and 3.5 (workflow-edit start failures), and
-  on 3.8 Option 1 vs 2.
-. Grant read API access to the pilot repositories for the implementing and sweeping sessions (this
+. Merge or reject this design. (Rulings on 3.4, 3.5 and 3.8 were given 2026-11-30 and are recorded above.)
+. Grant read API access to the pilot repositories (ruled: the hub attaches them and runs the evidence exports in Appendix A; this
   session's `add_repo` was refused; without it S1, S7 and H1 cannot read live evidence), or create
   a fine-grained read-only token as a secret in cicd-squabbler for a scheduled sweep.
 . Per pilot repository, after the canary evidence: set the ruleset to require exactly the one gate
@@ -619,12 +639,12 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 [cols="2,3,3,2",options="header"]
 |===
 |Choice |Most elegant / correct |Most dependable / secure |Recommended
-|Pending PRs |Unsettled with deadline (3.4 A) |Fold into NEEDS-REVIEW (3.4 B) |A
-|Workflow-edit start failure |PR-BROKEN when the PR edits that workflow (3.5) |Always Infra, as ruled |As ruled, pending owner
+|Pending PRs |Unsettled with deadline (3.4 A) |Fold into NEEDS-REVIEW (3.4 B) |A -- *ruled*
+|Workflow-edit start failure |PR-BROKEN when the PR edits that workflow (3.5) |Always Infra |Refinement -- *ruled*
 |Verdict implementation |squabble-core + corpus here + Creusot (3.7) |same |squabble-core
-|Inherited reds at merge |Live differential with signature + budget (3.8 Opt 1) |Reviewed expiring ledger (3.8 Opt 2) |Opt 1, canaried here; Opt 2 if the owner prefers review of every pass-through
+|Inherited reds at merge |Live differential with signature + budget (3.8 Opt 1) |Reviewed expiring ledger (3.8 Opt 2) |Opt 1, canaried here -- *ruled*
 |Required contexts |Exactly one per repository (4.1) |same |one
-|Base drift |Merge queue (3.8 alt) |Update-branch via CuredOnBase |CuredOnBase now; merge queue in a later wave
+|Base drift |Merge queue (3.8 alt; organisation repositories only) |Update-branch via CuredOnBase |CuredOnBase; merge queue only where an organisation owns the repository
 |Steward runtime |Scheduled workflow in squabbler with a read-only token |Haiku session running the CLI |Haiku session this week (no new secret); workflow in wave 2
 |===
 
@@ -634,3 +654,134 @@ logs (logs can hold secrets; `inspect-pr-ci.sh` already refuses them); *cost* --
 over 15 repositories is a few hundred REST calls, inside the conditional-request budget the gate
 already uses; *observability* -- the dated JSON verdict tables are the audit trail; *reversibility*
 -- every change is a draft PR, every gate change is behind a profile flag and canaried here first.
+
+[appendix]
+== Evidence export for the hub (read-only)
+
+Ruled 2026-11-30: the hub attaches the pilot repositories to itself and runs these exports; the
+Sonnet S1 extractor later replaces them. All reads; no logs (logs can hold secrets).
+
+*Repositories* (`owner/name`; three owners unconfirmed because they were not anonymously readable):
+`hyperpolymath/proven-cicd-and-workflows`, `hyperpolymath/proven-tests-and-benches`,
+`hyperpolymath/cicd-squabbler`, `hyperpolymath/rsr-template-repo`, `hyperpolymath/ijson-jcs`,
+`hyperpolymath/arghda-core`, `hyperpolymath/atoma`, `hyperpolymath/snifs`, `hyperpolymath/bofj-kitt`,
+`hyperpolymath/mathesis`, `hyperpolymath/echo-types`, `hyperpolymath/Protoctist.jl`,
+`?/kyq`, `?/idris2x`, `?/hvn-dehallucinator` (resolve owner first).
+
+Per repository `R` (page every list with `per_page=100&page=N`; do not trust `--paginate` alone):
+
+. `repos/R` -> `default_branch` (call it `D`), `archived`, `visibility`, `owner.type`.
+. `repos/R/rules/branches/D` -> every `required_status_checks` context, with its ruleset id and
+  `integration_id`.
+. `repos/R/rulesets?includes_parents=true`, then `repos/R/rulesets/{id}` for each ->
+  `source_type`, `enforcement`, full `rules` (needed for Appendix C).
+. `repos/R/commits/D` -> base tip `T`. For `T`: `commits/T/check-runs?filter=latest`,
+  `commits/T/status`, `actions/runs?head_sha=T`.
+. `repos/R/pulls?state=open` -> per PR `N`: `number`, `head.sha`, `head.ref`, `head.repo.full_name`,
+  `base.ref`, `draft`, `labels`, `user.login`, `updated_at`.
+. Per PR: `pulls/N` (`mergeable`, `mergeable_state`; if `null`, re-read twice 10 s apart),
+  `pulls/N/reviews`, `pulls/N/files` (names only), `compare/T...{head.sha}` -> `merge_base_commit.sha`
+  (`M`), `ahead_by`, `behind_by`.
+. Per PR head `H` and per `M`: `commits/{sha}/check-runs?filter=latest`, `commits/{sha}/status`,
+  `actions/runs?head_sha={sha}` (keep `id`, `name`, `path`, `event`, `status`, `conclusion`,
+  `run_attempt`, `created_at`; a `startup_failure` run has no check runs).
+. Per check run with `conclusion` in `failure`, `timed_out`, `cancelled`, `action_required`:
+  `check-runs/{id}/annotations` (messages only; this is the failure signature input).
+. Producer map: shallow-clone `R` at `T` and list, per workflow file, its `name:`, `on:` triggers,
+  any `paths:`/`paths-ignore:` and job-level `if:`, and each job's display name. A required context
+  with no producer here is `Phantom`.
+
+Output: one JSON document per repository, `{repo, read_at, default_branch, T, rulesets,
+required_contexts, base_obs, producers, prs:[{number, H, M, mergeable, mergeable_state, reviews,
+files, head_obs, merge_base_obs, annotations}]}`. S1's schema adopts this shape.
+
+[appendix]
+== Release tags (owner cuts them)
+
+All three commits are on `main` here. Tag each with an annotated tag (`git tag -s` if the owner's
+key is available, to match the signed-commit rule on `main`), push the tag, then make a GitHub
+release from it with the notes below.
+
+[cols="1,3,1",options="header"]
+|===
+|Tag |Commit |PR
+|`v0.1.0` |`ee40ae1ad4b14ed20392a382612ee92b41fdeace` |#168
+|`v0.1.1` |`95db2ad72d4886b53973859d9343940d66e4dccc` |#171
+|`v0.1.2` |`9009d1dbc49301d098aa3c921f685de4d2ee8e85` |#174
+|===
+
+Release notes (honest, no overclaim):
+
+*v0.1.0* -- First release of the proven umbrella reusable workflow `proven.yml` (jobs plan,
+integrity, lock, category, bench, verdict), its caller template, the `.proven.toml` manifest schema
+`proven/manifest/v1`, the Rust `tools/proven-gate` crate (detect, integrity, bench gate) and
+`docs/PROVEN-ADOPTION.adoc`. One required context: `proven / verdict`. It enforces four test
+categories of the standards taxonomy's eighteen (unit, smoke, build, p2p), with N/A reasons and
+expiring waivers visible in the verdict, and a Six Sigma bench gate against the mean of the last ten
+`main` runs. It fails closed on a missing or invalid manifest and on zero executed tests. Known
+limits: a Rust-workspace consumer could not build the gate (fixed in v0.1.1); julia, deno, idris2,
+gleam and ocaml runners are not provided.
+
+*v0.1.1* -- The gate builds inside a Rust-workspace consumer and fails loudly if it cannot build;
+the stamped lock gate is 0.3.3 and runs on `merge_group`. Also: a counted shell coverage gate for
+this repository's own scripts (#161). No change to the four categories.
+
+*v0.1.2* -- The gate's suite is built outside the consumer's workspace; repository-wide commands
+run once (`<category>-all`); zero-test output is a failure for zig and shell, and the shared parser
+accepts only anchored count forms. Also on this commit: the coverage-tracer tests are gated
+(#172), Rocq `Admitted` detection without comment false positives (#136), the code-hygiene pin
+repaired (#175), and advisory-autofix phase 1, which is a scheduled audit that opens one signed PR
+and is advisory only (#153). No new test categories.
+
+[appendix]
+== Pilot rulesets and phantom retirement (owner applies, after canary evidence)
+
+Precondition per repository: the profile entry for every required check carries canary evidence
+(4.3), the caller sits on the default branch, and the gate context has posted `success` on the
+default-branch head. Only then:
+
+*1. Add one gate ruleset* (a separate ruleset, so Branch-Floor stays as canon defines it):
+
+[source,json]
+----
+{
+  "name": "Gate",
+  "target": "branch",
+  "enforcement": "active",
+  "bypass_actors": [],
+  "conditions": { "ref_name": { "include": ["~DEFAULT_BRANCH"], "exclude": [] } },
+  "rules": [
+    {
+      "type": "required_status_checks",
+      "parameters": {
+        "strict_required_status_checks_policy": false,
+        "do_not_enforce_on_create": false,
+        "required_status_checks": [ { "context": "CI/gate", "integration_id": 15368 } ]
+      }
+    }
+  ]
+}
+----
+
+Apply: `gh api -X POST repos/OWNER/NAME/rulesets --input gate-ruleset.json`. Per repository the
+only field that changes is the context: `CI / gate` for `hyperpolymath/proven-cicd-and-workflows`
+(its existing ruleset already requires it; add nothing there), `CI/gate` for every other pilot.
+`integration_id` 15368 is the GitHub Actions app; it stops a hand-posted status from satisfying
+the rule. *Verify on the first repository* that the gate's status is attributed to that app
+before applying it elsewhere; if not, drop `integration_id`. `strict` is false because
+differential gating and `CuredOnBase` handle staleness without forcing every PR to rebase.
+
+*2. Retire the other phantoms*, from a standards checkout, report mode first:
+
+[source,shell]
+----
+bash scripts/retire-phantom-contexts.sh --repo OWNER/NAME \
+  --context '<phantom 1>' --context '<phantom 2>'          # report only
+bash scripts/retire-phantom-contexts.sh --repo OWNER/NAME \
+  --context '<phantom 1>' --context '<phantom 2>' --apply  # after reading the report
+----
+
+The phantom list per repository is the set of required contexts from export step 2 with no
+producer in export step 9. *Never* run it on a pilot without `--context`: its default retires
+`CI/gate` itself. *Never* pass `CI/gate` (or `CI / gate`) for a pilot whose gate ruleset is in
+place. Exit 3 means a REFUSED, UNKNOWN or WROTE-UNVERIFIED row: stop and read it.
