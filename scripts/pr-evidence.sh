@@ -316,7 +316,7 @@ jq -n \
              changes_requested: $review[0].changes_requested, approvals: $review[0].approvals, reviewers: $review[0].reviewers,
              required_approvals: $policy[0].required_approvals, requires_thread_resolution: $policy[0].requires_thread_resolution,
              review_threads: $threads, review_threads_error: $threads_error,
-             files: $files[0], touches_gate_files: $touched},
+             files: $files[0], touches_gate_files: $touched, owner_acts: []},
       superseded_inputs: {
         head_is_ancestor_of_tip: (if $cmp == null then null else ($cmp == "behind" or $cmp == "identical") end),
         tree_equals_base: (if $tip_tree == "" then null else ($head_tree == $tip_tree) end),
