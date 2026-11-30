@@ -87,8 +87,8 @@ jq -e 'all(.[]; . as $f | ($f.expected.introduced // []) as $intro
   | all($intro[]; . as $c
       | ($f.evidence.obs.head[$c]) as $h | ($f.evidence.obs.base_tip[$c]) as $t
       | if $h.state == "Fail" and $t != null and $t.state == "Fail" and $h.signature.strength == "strong" and $t.signature.strength == "strong"
-        then $h.signature != $t.signature else true end))' "$work/all.json" > /dev/null || fail 'property 3 violated by a fixture'
-ok 'property 3 holds across the corpus: an equal strong signature on the base is never listed as introduced'
+        then ($h.signature.tests - $t.signature.tests | length) > 0 else true end))' "$work/all.json" > /dev/null || fail 'property 3 violated by a fixture'
+ok 'property 3 holds across the corpus: a complete head signature that is a subset of the base signature is never listed as introduced'
 
 # 5. the controls themselves must be able to fail
 mut() { # <name> <jq edit of one fixture> <fixture file>: the check named must reject the mutation
