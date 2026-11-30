@@ -1463,7 +1463,7 @@ caller_shape_ok() { # <file> <local reusable: 1 for the suite's own caller>
   grep -qE '^permissions: \{\}$' "$f" || return 1                              # nothing at workflow level (zizmor excessive-permissions)
   g=$(job_block "$f" gate); gp=$(job_block "$f" gate-pr)
   for b in "$g" "$gp"; do
-    for grant in 'statuses: write' 'actions: read' 'contents: read' 'pull-requests: read'; do
+    for grant in 'statuses: write' 'actions: read' 'contents: read' 'pull-requests: read' 'checks: read'; do
       grep -qE "^    permissions:\$" <<< "$b" && grep -qE "^      $grant\$" <<< "$b" || return 1   # each grant on the job, never the workflow
     done
   done

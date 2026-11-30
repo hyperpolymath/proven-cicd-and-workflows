@@ -26,6 +26,7 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+      checks: read
     uses: ./.github/workflows/ci-gate.yml
     with:
       context: "CI / gate"
@@ -37,6 +38,7 @@ jobs:
       actions: read
       contents: read
       pull-requests: read
+      checks: read
     uses: ./.github/workflows/ci-gate.yml
     with:
       context: "CI / gate"
