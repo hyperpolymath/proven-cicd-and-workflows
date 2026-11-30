@@ -27,8 +27,16 @@
 # publisher on each distinct head SHA (scripts/ci-gate-sweep.sh), with no early pending. That bounds
 # nothing by itself: a sweep is one more last-writer-wins evaluator (docs/CI-GATE.adoc, "Residual limit").
 #
-# FAIL CLOSED: a missing or invalid profile, an empty `job.workflow_sha`, any API error, or
-# any event other than workflow_run, schedule or workflow_dispatch is a failure, never a pass or a pending.
+# FAIL CLOSED: a missing or invalid profile, an empty `job.workflow_sha`, any real API error (a permissions
+# 403, a 404, a malformed body), or any event other than workflow_run, schedule or workflow_dispatch is a
+# failure, never a pass or a pending.
+#
+# UNAVAILABLE IS NOT FAILURE: when GitHub itself cannot be used (HTTP 429, a rate-limit 403 past the
+# retry budget, a 5xx, no answer) or cannot be read completely (1000 or more runs, check runs of 1000 or
+# more suites, a total_count above what was read), the gate writes `pending` ("GitHub API rate-limited or
+# unavailable; re-evaluating later"), never failure, and the step exits 75. The failure fallback step then
+# stays silent (output `unavailable=true`): a failure there would read as a failed check on a commit
+# whose checks passed. If the pending itself cannot be written the log says "pending not confirmed".
 #
 # REST LAYER AND STATUS WRITES: every API read and every commit status (the early pending, the
 # verdicts, the failure fallback) goes through ONE layer, scripts/ci-gate-api.sh, written by the
@@ -36,7 +44,8 @@
 # conditional (ETag; a 304 is free) and paged. A rate-limited request (HTTP 429, or 403 with a
 # rate-limit answer) waits for Retry-After, else for x-ratelimit-reset when the quota is spent, else a
 # capped exponential back-off with jitter; at most 5 attempts per request and 300 s of waiting per job
-# in all. Exhausted, it fails with "rate limited, no verdict". The writer skips a write that repeats the
+# in all. Exhausted, it fails with "rate limited, no verdict" (return code 2, unavailable: the publisher
+# turns that into pending, see above). The writer skips a write that repeats the
 # status already standing for the context (GitHub keeps at most 1000 statuses per SHA and context).
 #
 # CONCURRENCY: one evaluation per repository, context and head SHA at a time (pull_request apart from
@@ -45,8 +54,9 @@
 # Callers can cut events further by naming their workflows in `workflow_run.workflows` instead of
 # "**" (docs/CI-GATE.adoc, "REST budget and rate limits").
 #
-# The caller must grant: statuses: write, actions: read, contents: read, pull-requests: read
-# (the last one is read only by the sweep, to list open pull requests).
+# The caller must grant: statuses: write, actions: read, checks: read, contents: read, pull-requests: read
+# (checks: read is for the one check-runs read that replaces a jobs read per run; pull-requests: read
+# is read only by the sweep, to list open pull requests).
 # No `secrets:` — the reusable consumes none.
 
 name: CI gate (reusable)
@@ -98,11 +108,14 @@ jobs:
     permissions:
       statuses: write
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     env:
       GH_TOKEN: ${{ github.token }}
       EVENT_NAME: ${{ github.event_name }}
+      # A re-run start (workflow_run `in_progress`): the gate only writes a pending and evaluates nothing.
+      RERUN_ONLY: ${{ github.event_name == 'workflow_run' && github.event.action == 'in_progress' }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
       REPO: ${{ github.repository }}
       CONTEXT: ${{ inputs.context }}
@@ -180,14 +193,19 @@ jobs:
           #     exponential wait with jitter (60, 120, 240 s, then 240, plus up to half again). At most
           #     API_MAX_ATTEMPTS tries per request, and at most API_RETRY_BUDGET_SECONDS of waiting in all, kept
           #     in API_RETRY_LEDGER so that every step of a job, and every head of a sweep, spends one budget.
-          #     Past either limit the call FAILS with "rate limited, no verdict", and the caller fails closed: no
-          #     verdict is a failure, never a pass. Any other error is not retried.
+          #     Past either limit the call FAILS with "rate limited, no verdict" and return code 2 (unavailable).
+          #     Any other error is not retried.
+          #  3. Unavailable is not wrong. api_request and api_list return 0 ok, 1 a real error (a permissions 403,
+          #     a 404, a malformed body, a local write failure) and 2 UNAVAILABLE: a rate limit past the attempts
+          #     or the budget, HTTP 429, a 5xx, or no answer at all (a transport failure, a truncated transfer).
+          #     The caller decides what unavailable means: the publisher posts pending, never failure
+          #     (scripts/ci-gate-publish.sh, "unavailable"). $API_ERR holds a short reason for a message.
           #
           # post_status is the only writer of commit statuses (the early pending, the verdicts, the failure
           # fallback). It skips a write that repeats the status already standing for the context (same state and
           # description; GitHub keeps at most 1000 statuses per SHA and context), and returns 0 written or
-          # skipped, 1 refused, 2 rate limited. A rate-limited POST that gave up sets CI_GATE_RATE_LIMITED=1,
-          # which the publisher's die() reads: a failure write would meet the same limit, so it writes nothing.
+          # skipped, 1 refused, 2 unavailable. A POST that gave up as unavailable sets CI_GATE_UNAVAILABLE=1,
+          # which the publisher's die() reads: a failure write would meet the same trouble, so it writes nothing.
           #
           # Environment:
           #   REPO HEAD_SHA CONTEXT SERVER_URL RUN_ID   what post_status writes (the sourcing step sets them)
@@ -197,6 +215,8 @@ jobs:
           #   API_RETRY_LEDGER          file holding the seconds already spent (default: $API_CACHE/ledger)
           #   API_MAX_ATTEMPTS          tries per request, the first included (default 5)
           #   API_MAX_PAGES             page cap per list (default 50)
+          #   API_TOTAL                 set by api_list: the total_count of the first page, empty when it is missing or
+          #                             not a non-negative integer (the caller decides whether that is an error)
           #   CI_GATE_SLEEP CI_GATE_CLOCK   test hooks: the sleep command, a date command called with +%s
           #   API_STATS                 optional file: one line per request, "<code> <method> <path>"
 
@@ -217,7 +237,11 @@ jobs:
           API_RETRY_BUDGET_SECONDS=$((10#$API_RETRY_BUDGET_SECONDS)); API_MAX_ATTEMPTS=$((10#$API_MAX_ATTEMPTS)); API_MAX_PAGES=$((10#$API_MAX_PAGES))
           # Read by the caller: ci-gate-publish.sh die() exits without reposting.
           # shellcheck disable=SC2034
-          CI_GATE_RATE_LIMITED=0
+          CI_GATE_UNAVAILABLE=0
+          # shellcheck disable=SC2034
+          API_ERR=''
+          # shellcheck disable=SC2034
+          API_TOTAL=''
 
           api_now() { "${CI_GATE_CLOCK:-date}" +%s; }
 
@@ -275,8 +299,8 @@ jobs:
           }
 
           # api_request <GET|POST> <path> [gh field args...] -> 0 with $API_BODY (a file: the body, the cached
-          # one on 304) and $API_LINK (the Link header of the page), 1 on any failure, 2 when rate limited past
-          # the attempts or the budget. GET is conditional on the cached ETag of that exact path.
+          # one on 304) and $API_LINK (the Link header of the page), 1 on a real error, 2 when unavailable (rate
+          # limited past the attempts or the budget, a 5xx, no answer). GET is conditional on the cached ETag of that exact path.
           api_request() {
             local method=$1 path=$2; shift 2
             local key raw attempt=0 cond=() gh_rc
@@ -294,7 +318,7 @@ jobs:
               case $API_CODE in
                 2??)
                   # gh exits non-zero on a transport failure or a truncated transfer: never cache or trust that.
-                  if ((gh_rc != 0)); then cat "$raw.err" >&2; return 1; fi
+                  if ((gh_rc != 0)); then cat "$raw.err" >&2; API_ERR='the transfer did not complete'; return 2; fi
                   API_LINK=$(api_header link)
                   if [[ $method == GET ]]; then
                     # Etag out first, body and link next, etag last: an interrupted write leaves no etag, so no
@@ -322,24 +346,41 @@ jobs:
                   API_BODY="$API_CACHE/$key.body"; return 0 ;;
               esac
               if api_is_rate_limited "$raw.err"; then
+                API_ERR="rate limited (HTTP $API_CODE)"
                 api_backoff "$attempt" "$method" "$path" || return 2
                 continue
               fi
+              # No answer (no status line) or a server error: GitHub is not usable, which says nothing about the
+              # checks. Not retried; the caller treats it as unavailable.
+              if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then
+                cat "$raw.err" >&2
+                API_ERR="unavailable (HTTP $API_CODE)"
+                echo "::error::ci-gate-api: GitHub API unavailable, no verdict: $method $path (HTTP $API_CODE)" >&2
+                return 2
+              fi
+              # shellcheck disable=SC2034
+              API_ERR="HTTP $API_CODE"
               cat "$raw.err" >&2
               return 1
             done
           }
 
           # api_list <path with ?query, no page=> <jq selecting the array of one page> -> the items of every page
-          # as one JSON array on stdout. Fails (1) on any page error, a non-array page, or more than API_MAX_PAGES.
+          # as one JSON array on stdout, and sets API_TOTAL from the first page. Fails with api_request's code (2 when
+          # unavailable), or 1 on a non-array page or more than API_MAX_PAGES. Call it without $( ) to keep API_TOTAL.
           api_list() {
-            local path=$1 sel=$2 page=1 acc next
+            local path=$1 sel=$2 page=1 acc rc
+            API_TOTAL=''
             acc=$(mktemp "$API_CACHE/list.XXXXXX") || return 1
             echo '[]' > "$acc"
             while :; do
-              api_request GET "$path&page=$page" || { rm -f "$acc"; return 1; }
+              api_request GET "$path&page=$page" || { rc=$?; rm -f "$acc"; return "$rc"; }
               jq -e "$sel | type == \"array\"" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
               jq -cs ".[0] + (.[1] | $sel)" "$acc" "$API_BODY" > "$acc.n" && mv "$acc.n" "$acc" || { rm -f "$acc"; return 1; }
+              if ((page == 1)); then
+                # shellcheck disable=SC2034
+                API_TOTAL=$(jq -r 'try (.total_count | if type == "number" and . >= 0 and . == floor then tostring else empty end) catch empty' "$API_BODY" 2> /dev/null) || API_TOTAL=''
+              fi
               [[ $API_LINK == *'rel="next"'* ]] || break
               page=$((page + 1))
               ((page <= API_MAX_PAGES)) || { echo "::error::ci-gate-api: more than $API_MAX_PAGES pages at $path" >&2; rm -f "$acc"; return 1; }
@@ -355,7 +396,7 @@ jobs:
             printf '%s\n' "$r"
           }
 
-          post_status() { # <state> <description, at most 140 characters>: 0 written or skipped, 1 refused, 2 rate limited
+          post_status() { # <state> <description, at most 140 characters>: 0 written or skipped, 1 refused, 2 unavailable
             local rc
             if [[ $(status_matches "$1" "$2") == same ]]; then
               echo "ci-gate: status already $1 with this description on $HEAD_SHA; write skipped (1000-status cap)"
@@ -366,22 +407,25 @@ jobs:
               -f target_url="$SERVER_URL/$REPO/actions/runs/$RUN_ID"
             rc=$?
             # shellcheck disable=SC2034
-            ((rc != 2)) || CI_GATE_RATE_LIMITED=1
+            ((rc != 2)) || CI_GATE_UNAVAILABLE=1
             return "$rc"
           }
           CI_GATE_STATUS_EOF
           # One cache and one rate-limit retry budget for every step of this job.
           echo "API_CACHE=$RUNNER_TEMP/ci-gate-api" >> "$GITHUB_ENV"
           echo "CI_GATE_STATUS_LIB=$lib" >> "$GITHUB_ENV"
-      - name: Mark a started or re-run workflow pending
+      - name: Mark a re-run workflow pending
+        id: early
         env:
           EVENT_ACTION: ${{ github.event.action }}
-          RUN_NAME: ${{ github.event.workflow_run.name }}
         # First step after input validation: it needs only gh, the repository, the head SHA and
-        # the context, and runs before any suite file is fetched. A run that starts (or is
-        # re-run) must stop the previous verdict, a possible success, from standing at once.
-        # The verdict step later overwrites it; the later write is always a fresh evaluation.
-        # A pending that already stands with the same description is not written again.
+        # the context, and runs before any suite file is fetched. A required workflow that is
+        # re-run must stop the previous verdict, a possible success, from standing at once.
+        # The callers admit `in_progress` only for run_attempt > 1 (a first attempt is filtered
+        # before any job starts), and an admitted `in_progress` ENDS HERE (RERUN_ONLY): the
+        # pending is the whole job. It lists no runs and reads no check runs; the `completed`
+        # event of that run does the evaluation. One fixed description, so a second re-run
+        # start finds the pending standing and writes nothing (the writer's own duplicate skip).
         run: |
           set -uo pipefail
           # shellcheck source=/dev/null
@@ -391,16 +435,24 @@ jobs:
             desc="waiting for the required checks to report"
           else
             [[ "$EVENT_ACTION" == in_progress ]] || { echo "event action '$EVENT_ACTION': no early pending"; exit 0; }
-            # A character outside the BMP (an emoji) becomes '?': GitHub answers HTTP 422
-            # "Description doesn't accept 4-byte Unicode" to it, and no verdict would follow.
-            desc=$(jq -rn --arg n "$RUN_NAME" '"re-run started: " + $n | explode | map(if . > 65535 then 63 else . end) | implode | if length > 140 then .[0:139] + "…" else . end')
+            desc="a required workflow is re-running; re-evaluating on completion"
           fi
-          post_status pending "$desc" || {
-            (($? == 2)) || echo "::error::could not publish the re-run pending status; NO VERDICT WAS PRODUCED"
-            exit 1
-          }
-          echo "$CONTEXT = pending: $desc"
+          post_status pending "$desc"; rc=$?
+          if ((rc == 0)); then
+            echo "$CONTEXT = pending: $desc"
+            exit 0
+          fi
+          # Unavailable (2) is not failure: no failure is written, the job is red, and the next
+          # event (or the sweep) evaluates. The fallback step honours `unavailable`.
+          if ((rc == 2)); then
+            echo "unavailable=true" >> "$GITHUB_OUTPUT"
+            echo "::error::ci-gate: pending not confirmed: the GitHub API was rate-limited or unavailable ($API_ERR), so the pending write may or may not have landed; NO FAILURE WAS POSTED"
+            exit 75
+          fi
+          echo "::error::could not publish the pending status (GitHub refused it); NO VERDICT WAS PRODUCED"
+          exit 1
       - name: Let a burst of workflow_run events settle
+        if: ${{ env.RERUN_ONLY != 'true' }}
         # Several runs of one commit start and finish within seconds. The job's concurrency
         # group cancels this run when a newer event for the same commit arrives, so waiting
         # here, before the suite is read, lets a cancelled run spend no further API call.
@@ -411,6 +463,7 @@ jobs:
           echo "waiting ${QUIET_SECONDS}s for newer events for $HEAD_SHA"
           sleep "$QUIET_SECONDS"
       - name: Read the profile and the verdict scripts from this suite at its own commit
+        if: ${{ env.RERUN_ONLY != 'true' }}
         env:
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
@@ -456,15 +509,18 @@ jobs:
           fetch scripts/ci-gate-tamper-status.sh
           fetch profiles/ci-gate/validate.jq
           fetch profiles/ci-gate/select-runs.jq
+          fetch profiles/ci-gate/join-checks.jq
           mkdir -p "$suite/profiles/ci-gate/${REPO%%/*}"
           fetch "profiles/ci-gate/$REPO.json" \
             || { echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1; }
           echo "suite=$suite" >> "$GITHUB_ENV"
           echo "Profile for $REPO read from $WF_REPO@$WF_SHA (via $via)"
       - name: Validate the profile
+        if: ${{ env.RERUN_ONLY != 'true' }}
         run: bash "$suite/scripts/validate-ci-gate-profile.sh" "$suite/profiles/ci-gate/$REPO.json" "$REPO" "$CONTEXT"
       - name: Evaluate the commit and publish the status
         id: publish
+        if: ${{ env.RERUN_ONLY != 'true' }}
         env:
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
@@ -498,7 +554,9 @@ jobs:
           set -euo pipefail
           SUITE="$suite" bash "$suite/scripts/ci-gate-tamper-status.sh"
       - name: Publish a failure status when no verdict could be produced
-        if: ${{ failure() && steps.publish.outputs.published != 'true' }}
+        # Never after an unavailable API (output `unavailable`, from the early step or the publisher): that
+        # is pending or "pending not confirmed", and a failure written here would be the false red.
+        if: ${{ failure() && steps.publish.outputs.published != 'true' && steps.publish.outputs.unavailable != 'true' && steps.early.outputs.unavailable != 'true' }}
         run: |
           set -uo pipefail
           ctx_re='^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$'

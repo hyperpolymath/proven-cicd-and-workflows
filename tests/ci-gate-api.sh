@@ -73,7 +73,44 @@ cases() {
   api "$GET1"; chk "a plain 403 (a missing permission) is not a rate limit: fails at once" "$RC/$(NCALLS)/$(SLEEPS)" "1/1/"
 
   reset; resp 500 'Server Error' '{"message":"rate limit backend down"}' 'Retry-After: 5'
-  api "$GET1"; chk "a 500 is never retried, whatever its body or headers say" "$RC/$(NCALLS)/$(SLEEPS)" "1/1/"
+  api "$GET1"; chk "a 500 is never retried, whatever its body or headers say; it is UNAVAILABLE (2), not a real error (1)" "$RC/$(NCALLS)/$(SLEEPS)" "2/1/"
+  grep -q '::error::ci-gate-api: GitHub API unavailable, no verdict: GET repos/o/r/x' <<< "$OUT" && ok "a 5xx says 'GitHub API unavailable, no verdict'" || bad "no unavailable error for a 5xx: $OUT"
+
+  echo "== unavailable (2) is told from a real error (1) =="
+  for code in 502 503 504; do
+    reset; resp "$code" 'Bad Gateway' '<html>oops</html>'
+    api "$GET1; rc=\$?; echo \"err=\$API_ERR\"; exit \$rc"; chk "HTTP $code: unavailable (2), one request, not retried" "$RC/$(NCALLS)/$(SLEEPS)" "2/1/"
+    grep -q "err=unavailable (HTTP $code)" <<< "$OUT" && ok "HTTP $code: API_ERR names it" || bad "HTTP $code: API_ERR: $OUT"
+  done
+  for code in 400 401 404 410 422; do
+    reset; resp "$code" 'Client Error' '{"message":"no"}'
+    api "$GET1"; chk "HTTP $code is a real error (1): fails at once, never unavailable" "$RC/$(NCALLS)/$(SLEEPS)" "1/1/"
+  done
+  reset; resp 429 x '{}' 'Retry-After: 3'; resp 200 OK '{}'
+  api "$GET1"; chk "HTTP 429 that clears after one wait: not unavailable, succeeds" "$RC/$(SLEEPS)" "0/3"
+  reset; resp 429 x '{}' 'Retry-After: 200'
+  ENVV=(API_RETRY_BUDGET_SECONDS=100); api "$GET1; rc=\$?; echo \"err=\$API_ERR\"; exit \$rc"; ENVV=()
+  chk "HTTP 429 whose wait exceeds the budget: unavailable (2), no sleep" "$RC/$(SLEEPS)" "2/"
+  grep -q 'err=rate limited (HTTP 429)' <<< "$OUT" && ok "a spent budget: API_ERR names the rate limit" || bad "API_ERR for a spent budget: $OUT"
+  reset; printf 'dial tcp: i/o timeout\n' > "$Q/1.resp"; echo 1 > "$Q/1.rc"
+  api "$GET1"; chk "no answer at all (no status line, gh exits 1): unavailable (2), not retried" "$RC/$(NCALLS)/$(SLEEPS)" "2/1/"
+  reset; resp 200 OK '{"items":[1]}' 'Link: <x?page=2>; rel="next"'; resp 503 'Service Unavailable' '{}'
+  api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a 5xx on page 2 is unavailable (2): no partial list" "$RC/$(grep -c '^\[' <<< "$OUT")" "2/0"
+  reset; resp 503 'Service Unavailable' '{}'
+  api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a 5xx on page 1 is unavailable (2)" "$RC" 2
+  reset; resp 403 Forbidden '{"message":"Resource not accessible by integration"}' 'X-Ratelimit-Remaining: 4000'
+  api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a permissions 403 is a real error (1)" "$RC" 1
+
+  echo "== api_list sets API_TOTAL from the first page's total_count =="
+  for spec in '{"total_count":7,"items":[1]}:7' '{"total_count":0,"items":[]}:0' '{"items":[1]}:' '{"total_count":"7","items":[1]}:' '{"total_count":null,"items":[1]}:' '{"total_count":-1,"items":[1]}:' '{"total_count":1.5,"items":[1]}:'; do
+    body=${spec%:*}; want=${spec##*:}
+    reset; resp 200 OK "$body"
+    api 'api_list "repos/o/r/l?per_page=1" .items > /dev/null; echo "total=[$API_TOTAL]"'
+    chk "total_count in $body: API_TOTAL is [$want]" "$(tail -n 1 <<< "$OUT")" "total=[$want]"
+  done
+  reset; resp 200 OK '{"total_count":2,"items":[1]}' 'Link: <x?page=2>; rel="next"'; resp 200 OK '{"total_count":99,"items":[2]}'
+  api 'api_list "repos/o/r/l?per_page=1" .items > /dev/null; echo "total=[$API_TOTAL]"'
+  chk "API_TOTAL is the first page's, not a later page's" "$(tail -n 1 <<< "$OUT")" "total=[2]"
 
   reset; resp 200 OK '{"a":1}' 'Etag: "e1"'; resp 201 Created '{}' 'Etag: "e2"'; resp 201 Created '{}'
   KEEP=1 api 'api_request GET "repos/o/r/s" >/dev/null; api_request POST "repos/o/r/s" -f a=b; api_request POST "repos/o/r/s" -f a=b'
@@ -149,28 +186,31 @@ cases() {
   echo "== the status writer: one write path, duplicates skipped, a spent budget raises the flag =="
   PS=(REPO=o/r HEAD_SHA=abc CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1)
   reset; resp 200 OK '{"statuses":[]}'; resp 201 Created '{}'
-  ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
+  ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Silence: a new status is written: 2 requests (read, POST), no wait, flag 0" "$(tail -n 1 <<< "$OUT")/$(NCALLS)/$(SLEEPS)" "rc=0 flag=0/2/"
   # argument boundaries kept (separator \037): each field is one argument, the description's space included
   want=$(printf '%s\037' api -i -X POST repos/o/r/statuses/abc -f state=success -f context=CI/gate -f 'description=all green' -f target_url=https://github.com/o/r/actions/runs/1)
   [[ $(tail -n 1 "$Q/args") == "$want" ]] && ok "the POST carries exactly state, context, description and target_url, one argument each" || bad "POST arguments: $(tail -n 1 "$Q/args" | tr '\037' '|')"
   reset; resp 200 OK '{"statuses":[{"context":"CI/gate","state":"success","description":"all green"}]}'
-  ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
+  ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Silence: the same status already stands: no POST, written-or-skipped is 0" "$(tail -n 1 <<< "$OUT")/$(NCALLS)" "rc=0 flag=0/1"
   reset; resp 200 OK '{"statuses":[{"context":"CI/gate","state":"pending","description":"all green"}]}'; resp 201 Created '{}'
   ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$?"'; ENVV=()
   chk "Silence: the same description in another state is written" "$(tail -n 1 <<< "$OUT")/$(NCALLS)" "rc=0/2"
   reset; resp 500 'Server Error' '{"message":"boom"}'; resp 500 'Server Error' '{"message":"boom"}'
-  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
-  chk "Silence: an HTTP 500 is refused (1), never retried, no flag" "$(tail -n 1 <<< "$OUT")/$(NCALLS)/$(SLEEPS)" "rc=1 flag=0/2/"
+  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
+  chk "Firing: an HTTP 500 is unavailable (2), never retried, and raises the flag" "$(tail -n 1 <<< "$OUT")/$(NCALLS)/$(SLEEPS)" "rc=2 flag=1/2/"
+  reset; resp 200 OK '{"statuses":[]}'; resp 422 'Unprocessable Entity' '{"message":"Validation Failed"}'
+  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
+  chk "Silence: an HTTP 422 is refused (1): a real error, no flag" "$(tail -n 1 <<< "$OUT")/$(NCALLS)" "rc=1 flag=0/2"
   reset; resp 200 OK '{"statuses":[]}'; for _ in 1 2 3 4 5; do resp 429 x '{}' 'Retry-After: 3'; done
-  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
+  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Firing: a POST rate limited to exhaustion returns 2 and raises the flag (5 POSTs, 4 waits)" "$(tail -n 1 <<< "$OUT")/$(NCALLS)/$(SLEEPS)" "rc=2 flag=1/6/3,3,3,3"
   reset; resp 200 OK '{"statuses":[]}'; resp 429 x '{}' 'Retry-After: 120'; resp 429 x '{}' 'Retry-After: 120'; resp 429 x '{}' 'Retry-After: 120'
-  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
+  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Firing: Retry-After 120 twice fits the 300 s budget, a third does not" "$(tail -n 1 <<< "$OUT")/$(SLEEPS)" "rc=2 flag=1/120,120"
   reset; resp 200 OK '{"statuses":[]}'; resp 429 x '{}' 'Retry-After: 3'; resp 201 Created '{}'
-  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_RATE_LIMITED"'; ENVV=()
+  ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Silence: rate limited once, then written: rc 0, no flag" "$(tail -n 1 <<< "$OUT")/$(SLEEPS)" "rc=0 flag=0/3"
 
   reset
@@ -211,7 +251,7 @@ cases() {
   # gh exits non-zero on a 2xx (a truncated transfer): never cached, never trusted
   reset; resp 200 OK '{"a":1}' 'Etag: "e1"'; echo 1 > "$Q/1.rc"; resp 200 OK '{"a":2}' 'Etag: "e2"'
   api 'api_request GET "repos/o/r/x"; echo "rc1=$?"; api_request GET "repos/o/r/x"; echo "rc2=$?"'
-  chk "a 2xx with a non-zero gh exit fails and is not cached (the next GET is not conditional)" "$(grep -o 'rc[12]=[0-9]' <<< "$OUT" | paste -sd' ')/$(grep -c 'If-None-Match' "$Q/calls")" "rc1=1 rc2=0/0"
+  chk "a 2xx with a non-zero gh exit is unavailable (2), is not cached (the next GET is not conditional)" "$(grep -o 'rc[12]=[0-9]' <<< "$OUT" | paste -sd' ')/$(grep -c 'If-None-Match' "$Q/calls")" "rc1=2 rc2=0/0"
 
   # cache writes: a failed write fails the call and leaves no ETag to pair with a half-written entry
   reset; resp 200 OK '{"a":1}' 'Etag: "e1"'; resp 200 OK '{"a":2}' 'Etag: "e2"'
@@ -265,7 +305,7 @@ cases() {
   chk "a cached body never hides a later error" "$RC" 1
 
   reset; printf 'garbage, no status line\n' > "$Q/1.resp"; echo 1 > "$Q/1.rc"
-  api "$GET1"; chk "output with no HTTP status line fails" "$RC/$(SLEEPS)" "1/"
+  api "$GET1"; chk "output with no HTTP status line is no answer: unavailable (2)" "$RC/$(SLEEPS)" "2/"
 
   reset; printf 'HTTP/2.0 200 OK\r\nEtag: "b"\r\n\r\n{"t":"line one"}\n\n{"u":2}\n' > "$Q/1.resp"; echo 0 > "$Q/1.rc"
   api 'api_request GET "repos/o/r/x" && cat "$API_BODY"'
@@ -278,9 +318,9 @@ fi
 cases
 
 echo "== mutants: one per guard; each must be caught by at least one case =="
-mutant() { # <label> <python-literal old> <python-literal new>
+mutant() { # <label> <literal old> <literal new>
   local m="$WORK/mutant.sh"
-  if ! python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o=sys.argv[2]; assert s.count(o)==1, "pattern not unique"; open(sys.argv[3],"w").write(s.replace(o, sys.argv[4]))' \
+  if ! perl -e 'local $/; open(F, "<", $ARGV[0]) or die "cannot read\n"; $s = <F>; close F; $o = $ARGV[1]; $n = $ARGV[3]; $c = 0; $i = -1; $c++ while ($i = index($s, $o, $i + 1)) >= 0; die "pattern not unique\n" if $c != 1; $i = index($s, $o); substr($s, $i, length $o) = $n; open(G, ">", $ARGV[2]) or die "cannot write\n"; print G $s; close G' \
     "$ROOT/scripts/ci-gate-api.sh" "$2" "$m" "$3" 2> "$WORK/merr"; then
     bad "mutant '$1': could not apply ($(tail -n 1 "$WORK/merr"))"; return
   fi
@@ -302,7 +342,7 @@ mutant "the shift is clamped, never overflowed" 'if ((attempt > 3)); then wait=2
 mutant "the wait is at least 1 s" '((wait >= 1)) || wait=1' 'true'
 mutant "the budget is enforced" 'if ((attempt >= API_MAX_ATTEMPTS || spent + wait > API_RETRY_BUDGET_SECONDS)); then' 'if ((attempt >= API_MAX_ATTEMPTS)); then'
 mutant "the attempt cap is enforced" 'if ((attempt >= API_MAX_ATTEMPTS || spent + wait > API_RETRY_BUDGET_SECONDS)); then' 'if ((spent + wait > API_RETRY_BUDGET_SECONDS)); then'
-mutant "a spent POST raises the flag" '((rc != 2)) || CI_GATE_RATE_LIMITED=1' 'true'
+mutant "a spent POST raises the flag" '((rc != 2)) || CI_GATE_UNAVAILABLE=1' 'true'
 mutant "a standing status is not rewritten" 'if [[ $(status_matches "$1" "$2") == same ]]; then' 'if false; then'
 mutant "retry notices stay off stdout" '(retry budget ${spent}/${API_RETRY_BUDGET_SECONDS}s)" >&2' '(retry budget ${spent}/${API_RETRY_BUDGET_SECONDS}s)"'
 mutant "a 304 keeps the cached Link" 'else API_LINK=$(cat "$API_CACHE/$key.link" 2> /dev/null); fi' 'else :; fi'
@@ -313,7 +353,17 @@ mutant "the Link is cached with the body" '&& printf '"'%s\n'"' "$API_LINK" > "$
 mutant "the ETag is removed before the entry is rewritten" 'rm -f "$API_CACHE/$key.etag"
 ' ''
 mutant "the ETag is written last, and a failed write fails" '&& mv "$API_CACHE/$key.etag.new" "$API_CACHE/$key.etag" || return 1' '&& mv "$API_CACHE/$key.etag.new" "$API_CACHE/$key.etag" || true'
-mutant "a failed gh exit on a 2xx is not trusted" 'if ((gh_rc != 0)); then cat "$raw.err" >&2; return 1; fi' 'true'
+mutant "a failed gh exit on a 2xx is not trusted" 'if ((gh_rc != 0)); then cat "$raw.err" >&2; API_ERR='"'the transfer did not complete'"'; return 2; fi' 'true'
+mutant "a 5xx is unavailable" 'if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then' 'if false; then'
+mutant "no answer is unavailable" 'if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then' 'if [[ $API_CODE == 5?? ]]; then'
+mutant "a real error is not unavailable" '    API_ERR="HTTP $API_CODE"
+    cat "$raw.err" >&2
+    return 1' '    API_ERR="HTTP $API_CODE"
+    cat "$raw.err" >&2
+    return 2'
+mutant "api_list keeps the unavailable code" '|| { rc=$?; rm -f "$acc"; return "$rc"; }' '|| { rm -f "$acc"; return 1; }'
+mutant "API_TOTAL is read from the first page" 'if ((page == 1)); then' 'if false; then'
+mutant "API_TOTAL must be a count" 'if type == "number" and . >= 0 and . == floor then tostring else empty end' 'tostring'
 mutant "the budget is read as decimal" 'API_RETRY_BUDGET_SECONDS=$((10#$API_RETRY_BUDGET_SECONDS)); ' ''
 mutant "the status lookup's errors are not hidden" "'.statuses' \\
     | jq" "'.statuses' 2> /dev/null \\

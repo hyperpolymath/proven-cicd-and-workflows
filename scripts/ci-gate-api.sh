@@ -25,14 +25,19 @@
 #     exponential wait with jitter (60, 120, 240 s, then 240, plus up to half again). At most
 #     API_MAX_ATTEMPTS tries per request, and at most API_RETRY_BUDGET_SECONDS of waiting in all, kept
 #     in API_RETRY_LEDGER so that every step of a job, and every head of a sweep, spends one budget.
-#     Past either limit the call FAILS with "rate limited, no verdict", and the caller fails closed: no
-#     verdict is a failure, never a pass. Any other error is not retried.
+#     Past either limit the call FAILS with "rate limited, no verdict" and return code 2 (unavailable).
+#     Any other error is not retried.
+#  3. Unavailable is not wrong. api_request and api_list return 0 ok, 1 a real error (a permissions 403,
+#     a 404, a malformed body, a local write failure) and 2 UNAVAILABLE: a rate limit past the attempts
+#     or the budget, HTTP 429, a 5xx, or no answer at all (a transport failure, a truncated transfer).
+#     The caller decides what unavailable means: the publisher posts pending, never failure
+#     (scripts/ci-gate-publish.sh, "unavailable"). $API_ERR holds a short reason for a message.
 #
 # post_status is the only writer of commit statuses (the early pending, the verdicts, the failure
 # fallback). It skips a write that repeats the status already standing for the context (same state and
 # description; GitHub keeps at most 1000 statuses per SHA and context), and returns 0 written or
-# skipped, 1 refused, 2 rate limited. A rate-limited POST that gave up sets CI_GATE_RATE_LIMITED=1,
-# which the publisher's die() reads: a failure write would meet the same limit, so it writes nothing.
+# skipped, 1 refused, 2 unavailable. A POST that gave up as unavailable sets CI_GATE_UNAVAILABLE=1,
+# which the publisher's die() reads: a failure write would meet the same trouble, so it writes nothing.
 #
 # Environment:
 #   REPO HEAD_SHA CONTEXT SERVER_URL RUN_ID   what post_status writes (the sourcing step sets them)
@@ -42,6 +47,8 @@
 #   API_RETRY_LEDGER          file holding the seconds already spent (default: $API_CACHE/ledger)
 #   API_MAX_ATTEMPTS          tries per request, the first included (default 5)
 #   API_MAX_PAGES             page cap per list (default 50)
+#   API_TOTAL                 set by api_list: the total_count of the first page, empty when it is missing or
+#                             not a non-negative integer (the caller decides whether that is an error)
 #   CI_GATE_SLEEP CI_GATE_CLOCK   test hooks: the sleep command, a date command called with +%s
 #   API_STATS                 optional file: one line per request, "<code> <method> <path>"
 
@@ -62,7 +69,11 @@ API_RETRY_LEDGER=${API_RETRY_LEDGER:-$API_CACHE/ledger}
 API_RETRY_BUDGET_SECONDS=$((10#$API_RETRY_BUDGET_SECONDS)); API_MAX_ATTEMPTS=$((10#$API_MAX_ATTEMPTS)); API_MAX_PAGES=$((10#$API_MAX_PAGES))
 # Read by the caller: ci-gate-publish.sh die() exits without reposting.
 # shellcheck disable=SC2034
-CI_GATE_RATE_LIMITED=0
+CI_GATE_UNAVAILABLE=0
+# shellcheck disable=SC2034
+API_ERR=''
+# shellcheck disable=SC2034
+API_TOTAL=''
 
 api_now() { "${CI_GATE_CLOCK:-date}" +%s; }
 
@@ -120,8 +131,8 @@ api_backoff() { # <attempt> <method> <path> -> sleeps and returns 0, or returns 
 }
 
 # api_request <GET|POST> <path> [gh field args...] -> 0 with $API_BODY (a file: the body, the cached
-# one on 304) and $API_LINK (the Link header of the page), 1 on any failure, 2 when rate limited past
-# the attempts or the budget. GET is conditional on the cached ETag of that exact path.
+# one on 304) and $API_LINK (the Link header of the page), 1 on a real error, 2 when unavailable (rate
+# limited past the attempts or the budget, a 5xx, no answer). GET is conditional on the cached ETag of that exact path.
 api_request() {
   local method=$1 path=$2; shift 2
   local key raw attempt=0 cond=() gh_rc
@@ -139,7 +150,7 @@ api_request() {
     case $API_CODE in
       2??)
         # gh exits non-zero on a transport failure or a truncated transfer: never cache or trust that.
-        if ((gh_rc != 0)); then cat "$raw.err" >&2; return 1; fi
+        if ((gh_rc != 0)); then cat "$raw.err" >&2; API_ERR='the transfer did not complete'; return 2; fi
         API_LINK=$(api_header link)
         if [[ $method == GET ]]; then
           # Etag out first, body and link next, etag last: an interrupted write leaves no etag, so no
@@ -167,24 +178,41 @@ api_request() {
         API_BODY="$API_CACHE/$key.body"; return 0 ;;
     esac
     if api_is_rate_limited "$raw.err"; then
+      API_ERR="rate limited (HTTP $API_CODE)"
       api_backoff "$attempt" "$method" "$path" || return 2
       continue
     fi
+    # No answer (no status line) or a server error: GitHub is not usable, which says nothing about the
+    # checks. Not retried; the caller treats it as unavailable.
+    if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then
+      cat "$raw.err" >&2
+      API_ERR="unavailable (HTTP $API_CODE)"
+      echo "::error::ci-gate-api: GitHub API unavailable, no verdict: $method $path (HTTP $API_CODE)" >&2
+      return 2
+    fi
+    # shellcheck disable=SC2034
+    API_ERR="HTTP $API_CODE"
     cat "$raw.err" >&2
     return 1
   done
 }
 
 # api_list <path with ?query, no page=> <jq selecting the array of one page> -> the items of every page
-# as one JSON array on stdout. Fails (1) on any page error, a non-array page, or more than API_MAX_PAGES.
+# as one JSON array on stdout, and sets API_TOTAL from the first page. Fails with api_request's code (2 when
+# unavailable), or 1 on a non-array page or more than API_MAX_PAGES. Call it without $( ) to keep API_TOTAL.
 api_list() {
-  local path=$1 sel=$2 page=1 acc next
+  local path=$1 sel=$2 page=1 acc rc
+  API_TOTAL=''
   acc=$(mktemp "$API_CACHE/list.XXXXXX") || return 1
   echo '[]' > "$acc"
   while :; do
-    api_request GET "$path&page=$page" || { rm -f "$acc"; return 1; }
+    api_request GET "$path&page=$page" || { rc=$?; rm -f "$acc"; return "$rc"; }
     jq -e "$sel | type == \"array\"" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
     jq -cs ".[0] + (.[1] | $sel)" "$acc" "$API_BODY" > "$acc.n" && mv "$acc.n" "$acc" || { rm -f "$acc"; return 1; }
+    if ((page == 1)); then
+      # shellcheck disable=SC2034
+      API_TOTAL=$(jq -r 'try (.total_count | if type == "number" and . >= 0 and . == floor then tostring else empty end) catch empty' "$API_BODY" 2> /dev/null) || API_TOTAL=''
+    fi
     [[ $API_LINK == *'rel="next"'* ]] || break
     page=$((page + 1))
     ((page <= API_MAX_PAGES)) || { echo "::error::ci-gate-api: more than $API_MAX_PAGES pages at $path" >&2; rm -f "$acc"; return 1; }
@@ -200,7 +228,7 @@ status_matches() { # <state> <description> -> "same" only if the combined status
   printf '%s\n' "$r"
 }
 
-post_status() { # <state> <description, at most 140 characters>: 0 written or skipped, 1 refused, 2 rate limited
+post_status() { # <state> <description, at most 140 characters>: 0 written or skipped, 1 refused, 2 unavailable
   local rc
   if [[ $(status_matches "$1" "$2") == same ]]; then
     echo "ci-gate: status already $1 with this description on $HEAD_SHA; write skipped (1000-status cap)"
@@ -211,6 +239,6 @@ post_status() { # <state> <description, at most 140 characters>: 0 written or sk
     -f target_url="$SERVER_URL/$REPO/actions/runs/$RUN_ID"
   rc=$?
   # shellcheck disable=SC2034
-  ((rc != 2)) || CI_GATE_RATE_LIMITED=1
+  ((rc != 2)) || CI_GATE_UNAVAILABLE=1
   return "$rc"
 }

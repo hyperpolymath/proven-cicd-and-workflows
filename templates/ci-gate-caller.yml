@@ -22,11 +22,15 @@
 # then normally lasts until the next sweep. It is still last-writer-wins, a sweep is itself an evaluator,
 # and GitHub may delay or skip scheduled runs (docs/CI-GATE.adoc, "Residual limit"). The cron below runs at minutes
 # 7, 22, 37 and 52 of every hour; keep the minutes off :00 and :30, where scheduled load is highest.
-# The sweep reads open pull requests, so the caller must grant `pull-requests: read`.
+# The sweep reads open pull requests, so the caller must grant `pull-requests: read`; the one check-runs
+# read of an evaluation needs `checks: read`.
 #
-# It also fires when a workflow run STARTS (`in_progress`, which GitHub also sends for a rerun):
-# any active run makes the verdict pending, so a rerun replaces a stale success with pending,
-# approximating a native required check. `completed` then re-evaluates it (last-writer-wins; see docs/CI-GATE.adoc, "Residual limit").
+# It also fires when a workflow run is RE-RUN (`in_progress` with run_attempt > 1; GitHub sends `in_progress`
+# for a re-run but no `requested`). The `if:` below admits `in_progress` only for run_attempt > 1, so the
+# start of a first attempt is filtered before any job starts, at no API cost. An admitted event writes ONE
+# pending ("a required workflow is re-running; re-evaluating on completion") and evaluates nothing, so a
+# re-run replaces a stale success with pending. `completed` then evaluates in full (last-writer-wins; see
+# docs/CI-GATE.adoc, "Residual limit").
 #
 # The required-check list is NOT in this repository: it lives in
 # proven-cicd-and-workflows/profiles/ci-gate/<owner>/<repo>.json at the pinned
@@ -66,12 +70,13 @@ on:
 permissions:
   statuses: write
   actions: read
+  checks: read
   contents: read
   pull-requests: read
 
 jobs:
   gate:
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'CI gate')
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1)))
     uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@__CICD_SUITE_SHA__ # cicd-suite ci-gate
     with:
       context: "CI/gate"

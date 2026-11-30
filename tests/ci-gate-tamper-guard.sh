@@ -228,11 +228,11 @@ chk "the publisher writes only commit statuses (no label, no other write)" \
   "$(grep -oE -- '-X (POST|PUT|PATCH|DELETE) "[^"]*' "$STATUS" | sort -u)" '-X POST "repos/$REPO/statuses/$HEAD_SHA'
 
 echo "== mutants: each guard in the publisher is killed by a case =="
-# <case> <description> <python expression old>|||<new>: the mutant must make the case fail.
+# <case> <description> <literal old>|||<new>: the mutant must make the case fail.
 mutant() {
   local c=$1 what=$2 old=$3 new=$4 m="$WORK/mutant.sh"
-  python3 -c 'import sys; s=open(sys.argv[1]).read(); assert s.count(sys.argv[2])>=1, "anchor missing"; open(sys.argv[4],"w").write(s.replace(sys.argv[2],sys.argv[3],1))' \
-    "$STATUS" "$old" "$new" "$m" || { bad "mutant '$what': anchor not found (the publisher changed; update the mutant)"; return; }
+  perl -e 'local $/; open(F, "<", $ARGV[0]) or die "cannot read\n"; $s = <F>; close F; $o = $ARGV[1]; $n = $ARGV[3]; $c = 0; $i = -1; $c++ while ($i = index($s, $o, $i + 1)) >= 0; die "pattern not unique\n" if $c < 1; $i = index($s, $o); substr($s, $i, length $o) = $n; open(G, ">", $ARGV[2]) or die "cannot write\n"; print G $s; close G' \
+    "$STATUS" "$old" "$m" "$new" || { bad "mutant '$what': anchor not found (the publisher changed; update the mutant)"; return; }
   SUT=$m; if "$c" > /dev/null 2>&1; then bad "mutant survived: $what ($c still passes)"; else ok "mutant killed: $what (by $c)"; fi; SUT=$STATUS
 }
 mutant case_firing      'a guard failure does not fail the status'       'state=failure; failed+=("#$n")'        'failed+=("#$n")'
