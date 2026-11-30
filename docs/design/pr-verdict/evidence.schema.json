@@ -113,8 +113,9 @@
     "obs_map": { "type": "object", "additionalProperties": { "$ref": "#/$defs/obs" } },
     "signature": {
       "type": "object", "additionalProperties": false,
-      "required": ["strength", "steps", "messages", "tests"],
+      "required": ["failed_count", "strength", "steps", "messages", "tests"],
       "properties": {
+        "failed_count": { "type": ["integer", "null"] },
         "strength": { "enum": ["strong", "weak"] },
         "steps": { "type": "array", "items": { "type": "string" } },
         "messages": { "type": "array", "items": { "type": "string" } },

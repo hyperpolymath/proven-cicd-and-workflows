@@ -73,14 +73,15 @@ puthdr "$R/pulls/7/files?per_page=100&page=1" 'link: <https://api.github.com/x?p
 put "$R/pulls/7/files?per_page=100&page=2" <<< '[{"filename":".github/workflows/lint.yml","status":"modified"}]'
 put "$R/pulls/7/reviews?per_page=100&page=1" <<< '[{"user":{"login":"bob"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-30T10:00:00Z"},{"user":{"login":"bob"},"state":"COMMENTED","submitted_at":"2026-11-30T11:00:00Z"}]'
 put "$R/pulls?state=open&per_page=100&page=1" <<< "[{\"number\":7,\"state\":\"open\",\"title\":\"Fix widget\",\"user\":{\"login\":\"alice\",\"type\":\"User\"},\"head\":{\"sha\":\"$H\",\"ref\":\"fix\",\"repo\":{\"full_name\":\"o/r\"}}},{\"number\":9,\"state\":\"open\",\"title\":\"Fix widget again\",\"user\":{\"login\":\"alice\",\"type\":\"User\"},\"head\":{\"sha\":\"$(printf 'f%.0s' {1..40})\",\"ref\":\"fix\",\"repo\":{\"full_name\":\"o/r\"}}}]"
-put "$R/rules/branches/main?per_page=100&page=1" <<< '[{"type":"required_status_checks","ruleset_id":5,"parameters":{"required_status_checks":[{"context":"build","integration_id":15368},{"context":"test","integration_id":15368},{"context":"deploy"},{"context":"slow"}]}},{"type":"required_review_thread_resolution","ruleset_id":5},{"type":"pull_request","ruleset_id":5,"parameters":{"required_approving_review_count":1}}]'
+put "$R/rules/branches/main?per_page=100&page=1" <<< '[{"type":"required_status_checks","ruleset_id":5,"parameters":{"required_status_checks":[{"context":"build","integration_id":15368},{"context":"test","integration_id":15368},{"context":"deploy"},{"context":"slow"},{"context":"partial"}]}},{"type":"required_review_thread_resolution","ruleset_id":5},{"type":"pull_request","ruleset_id":5,"parameters":{"required_approving_review_count":1}}]'
 echo '{"schema_version":2,"repository":"o/r","checks":[{"job":"lint","workflow":".github/workflows/lint.yml"}]}' > "$work/profile.json"
 # head: build pass; test fail (strong); deploy fail (billing, zero steps); slow fail (weak, boilerplate only); lint absent (start failure)
 put "$R/commits/$H/check-runs?filter=latest&per_page=100&page=1" <<< '{"check_runs":[
  {"id":100,"name":"build","status":"completed","conclusion":"success","app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"},
- {"id":101,"name":"test","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"},
+ {"id":101,"name":"test","status":"completed","conclusion":"failure","output":{"title":"Tests","summary":"1 test failed"},"app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"},
  {"id":102,"name":"deploy","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"},
- {"id":103,"name":"slow","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"}]}'
+ {"id":103,"name":"slow","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"},
+ {"id":104,"name":"partial","status":"completed","conclusion":"failure","output":{"title":"Tests","summary":"2 tests failed"},"app":{"slug":"github-actions"},"started_at":"2026-11-30T12:00:00Z"}]}'
 put "$R/commits/$H/status?per_page=100&page=1" <<< '{"statuses":[]}'
 put "$R/actions/runs?head_sha=$H&per_page=100&page=1" <<< '{"workflow_runs":[
  {"id":900,"workflow_id":1,"name":"Lint","path":".github/workflows/lint.yml","event":"pull_request","status":"completed","conclusion":"startup_failure","run_number":3,"run_attempt":1,"created_at":"2026-11-30T12:00:00Z"},
@@ -92,12 +93,14 @@ put "$R/actions/jobs/101" <<< '{"steps":[{"name":"checkout","conclusion":"succes
 put "$R/check-runs/102/annotations?per_page=100&page=1" <<< '[{"annotation_level":"failure","message":"The job was not started because recent account payments have failed or your spending limit needs to be increased."}]'
 put "$R/actions/jobs/102" <<< '{"steps":[]}'
 put "$R/check-runs/103/annotations?per_page=100&page=1" <<< '[{"annotation_level":"failure","message":"Process completed with exit code 2."}]'
+put "$R/check-runs/104/annotations?per_page=100&page=1" <<< '[{"annotation_level":"failure","message":"not ok 1 - first failing case"}]'
+put "$R/actions/jobs/104" <<< '{"steps":[{"name":"cargo test","conclusion":"failure"}]}'
 put "$R/actions/jobs/103" <<< '{"steps":[{"name":"slow step","conclusion":"failure"}]}'
 # base tip T and merge base M: test red with the same strong message at T, build green
 for s in $T $M; do
   put "$R/commits/$s/check-runs?filter=latest&per_page=100&page=1" <<< '{"check_runs":[
    {"id":200,"name":"build","status":"completed","conclusion":"success","app":{"slug":"github-actions"},"started_at":"2026-11-30T09:00:00Z"},
-   {"id":201,"name":"test","status":"completed","conclusion":"failure","app":{"slug":"github-actions"},"started_at":"2026-11-30T09:00:00Z"}]}'
+   {"id":201,"name":"test","status":"completed","conclusion":"failure","output":{"title":"Tests","summary":"1 test failed"},"app":{"slug":"github-actions"},"started_at":"2026-11-30T09:00:00Z"}]}'
   put "$R/commits/$s/status?per_page=100&page=1" <<< '{"statuses":[]}'
   put "$R/actions/runs?head_sha=$s&per_page=100&page=1" <<< '{"workflow_runs":[]}'
 done
@@ -122,9 +125,10 @@ e() { jq -e "$1" "$work/ev.json" > /dev/null || { jq "${2:-.}" "$work/ev.json" |
 e '.pull.files|length==2' && ok 'pagination: both pages of files read (Link rel=next)'
 e '.pull.touches_gate_files|length==0' && ok 'a PR touching only a non-gate workflow reports no gate files'
 e '.obs.head.build.state=="Pass" and .obs.base_tip.build.state=="Pass"' && ok 'pass observations on head and base tip'
-e '.obs.head.test.state=="Fail" and .obs.head.test.signature.strength=="strong" and .obs.head.test.signature.tests==["widget renders at <path> line <n>"] and (.obs.head.test.signature.messages|index("Process completed with exit code <n>.")|not)' '.obs.head.test' && ok 'strong signature: test identity masked (path, numbers), boilerplate and warnings excluded'
+e '.obs.head.test.state=="Fail" and .obs.head.test.signature.failed_count==1 and .obs.head.test.signature.strength=="strong" and .obs.head.test.signature.tests==["widget renders at <path> line <n>"] and (.obs.head.test.signature.messages|index("Process completed with exit code <n>.")|not)' '.obs.head.test' && ok 'strong signature: test identity masked (path, numbers), boilerplate and warnings excluded'
 e '(.obs.head.test.signature.tests == .obs.base_tip.test.signature.tests) and (.obs.base_tip.test.signature.tests|length==1)' '.obs' && ok 'same failure on base tip masks to the SAME identity (17 vs 3, line 99 vs 42)'
 e '.obs.head.test.signature.steps==["cargo test"]' && ok 'failing step name recorded'
+e '.obs.head.partial.signature=={"failed_count":2,"strength":"weak","steps":["cargo test"],"messages":["not ok <n> - first failing case"],"tests":["first failing case"]}' '.obs.head.partial' && ok "incomplete signature: count 2 but one identity => weak (7208a2e: count must equal identities)"
 e '.obs.head.slow.state=="Fail" and .obs.head.slow.signature.strength=="weak" and .obs.head.slow.signature.messages==[]' '.obs.head.slow' && ok 'weak signature: exit-code boilerplate alone is never an identity'
 e '.obs.head.deploy=={"state":"Infra","infra_kind":"Billing","check_run_id":102}' '.obs.head.deploy' && ok 'billing annotation with zero steps => Infra Billing'
 e '.obs.head.lint=={"state":"Infra","infra_kind":"StartupFailure"}' '.obs.head.lint' && ok 'startup_failure run attributes its (profile) context => Infra StartupFailure'
@@ -134,7 +138,7 @@ e '.obs.base_nearest.slow==null and .obs.base_tip.slow.state=="Absent"' '.obs.ba
 e '.pull.changes_requested==true and .pull.approvals==0 and .pull.required_approvals==1 and .pull.requires_thread_resolution==true' '.pull' && ok 'review state: latest non-comment review per user, ruleset approval and thread-resolution rules'
 e '.pull.review_threads=={"total":3,"unresolved":2,"truncated":false}' '.pull.review_threads' && ok 'review threads counted via the read-only GraphQL query'
 e '.superseded_inputs.newer_duplicate_prs==[9] and .superseded_inputs.head_is_ancestor_of_tip==false and .superseded_inputs.tree_equals_base==false' '.superseded_inputs' && ok 'superseded inputs: newer PR from the same head branch, not ancestor, trees differ'
-e '(.required|map(.context)|sort)==["build","deploy","lint","slow","test"] and (.required[]|select(.context=="lint")|.sources)==["profile"]' '.required' && ok 'required set = ruleset contexts union profile entries, sources kept'
+e '(.required|map(.context)|sort)==["build","deploy","lint","partial","slow","test"] and (.required[]|select(.context=="lint")|.sources)==["profile"]' '.required' && ok 'required set = ruleset contexts union profile entries, sources kept'
 e '.evidence_at=="2026-11-30T13:00:00Z" and .proven_cicd_sha=="feedface"' && ok 'evidence_at and proven-cicd pin recorded'
 
 # read-only: no non-GET call ever, no log or artifact endpoints

@@ -145,7 +145,7 @@ observe() {
 }
 # failure_signature RUN_ID APP_SLUG -> JSON {strength, steps, messages, tests, zero_steps, infra} (masked).
 failure_signature() {
-  local id=$1 app=$2 ann steps='[]' zero=null rc=0
+  local id=$1 app=$2 out=${3:-} ann steps='[]' zero=null rc=0
   ann=$(api_list "repos/$repo/check-runs/$id/annotations?per_page=100" '.' 2> /dev/null) || rc=$?
   if ((rc != 0)); then echo '{"unreadable":true}'; return 0; fi
   if [[ $app == github-actions ]]; then
@@ -154,7 +154,7 @@ failure_signature() {
       zero=$(jq -c '(.steps // []) | length == 0' "$API_BODY")
     fi
   fi
-  jq -n --argjson ann "$ann" --argjson steps "$steps" --argjson zero "$zero" '
+  jq -n --argjson ann "$ann" --argjson steps "$steps" --argjson zero "$zero" --arg out "$out" '
     def mask: gsub("[0-9a-fA-F]{40}"; "<sha>") | gsub("/home/runner[^ \"]*"; "<path>")
               | gsub("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?"; "<ts>") | gsub("[0-9]+"; "<n>") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
     # Boilerplate every failed step emits says nothing about WHICH failure it is: never an identity.
@@ -164,7 +164,10 @@ failure_signature() {
     ([ $ann[] | select(.annotation_level == "failure") | (.message // "") ]) as $raw
     | ([ $raw[] | select(test("^\\s*(not ok|FAIL(ED)?:?|--- FAIL:|✗|failures?:)\\s*"; "i")) | sub("^\\s*(not ok|FAIL(ED)?:?|--- FAIL:|✗|failures?:)\\s*[0-9]*\\s*-?\\s*"; ""; "i") | mask | select(length > 0) ] | unique) as $tests
     | ([ $raw[] | mask | select(length > 0 and (generic | not)) ] | unique) as $msgs
-    | { strength: (if ($tests | length) > 0 or ($msgs | length) > 0 then "strong" else "weak" end),
+    # The failing-test COUNT the run itself reports (check-run title or summary, or an annotation), read before masking.
+    | (($out + " " + ($raw | join(" "))) | [ scan("(?i)([0-9]+)\\s+(?:tests?\\s+)?(?:failed|failures?)"), scan("(?i)(?:failed|failures?):\\s*([0-9]+)") ] | map(.[0] | tonumber) | first) as $count
+    # design 3.2 (7208a2e): strong only when COMPLETE: a count n > 0 and exactly n distinct identities.
+    | { failed_count: $count, strength: (if $count != null and $count > 0 and ($tests | length) == $count then "strong" else "weak" end),
         steps: ($steps | map(mask) | unique), messages: $msgs, tests: $tests,
         zero_steps: $zero,
         infra: (if any($raw[]; infra_msg) and $zero == true then "Billing"
@@ -172,10 +175,10 @@ failure_signature() {
 }
 # observation_for SHA CONTEXT -> one obs object. Worst of the check runs / statuses of that name.
 observation_for() {
-  local sha=$1 ctx=$2 f="$WORK/obs-$1.json" cand sig id app state
+  local sha=$1 ctx=$2 f="$WORK/obs-$1.json" cand sig id app state out
   cand=$(jq -c --arg c "$ctx" --arg now "$now" --argjson to "$TIMEOUT_MINUTES" '
     def ts: sub("\\.[0-9]+Z$"; "Z") | fromdateiso8601;
-    [ (.check_runs[] | select(.name == $c) | {kind: "check_run", id, app: (.app.slug // null),
+    [ (.check_runs[] | select(.name == $c) | {kind: "check_run", id, app: (.app.slug // null), out: ((.output.title // "") + " " + (.output.summary // "")),
          s: (if .status != "completed" then "Pending"
              elif (.conclusion == "success" or .conclusion == "neutral") then "Pass"
              elif (.conclusion == "failure" or .conclusion == "timed_out") then "Fail"
@@ -200,9 +203,10 @@ observation_for() {
           else {state: "Pending", since: $since} end' <<< "$cand" ;;
     Fail)
       id=$(jq -r '[.[] | select(.s == "Fail" and .kind == "check_run")][0].id // empty' <<< "$cand")
+      out=$(jq -r '[.[] | select(.s == "Fail" and .kind == "check_run")][0].out // ""' <<< "$cand")
       app=$(jq -r '[.[] | select(.s == "Fail" and .kind == "check_run")][0].app // ""' <<< "$cand")
-      if [[ -z $id ]]; then echo '{"state":"Fail","source":"status","signature":{"strength":"weak","steps":[],"messages":[],"tests":[]}}'; return 0; fi
-      sig=$(failure_signature "$id" "$app")
+      if [[ -z $id ]]; then echo '{"state":"Fail","source":"status","signature":{"failed_count":null,"strength":"weak","steps":[],"messages":[],"tests":[]}}'; return 0; fi
+      sig=$(failure_signature "$id" "$app" "$out")
       if [[ $(jq -r '.unreadable // false' <<< "$sig") == true ]]; then
         jq -nc --argjson id "$id" '{state: "Infra", infra_kind: "RateLimited", check_run_id: $id}'
       elif [[ $(jq -r '.infra // ""' <<< "$sig") != "" ]]; then
