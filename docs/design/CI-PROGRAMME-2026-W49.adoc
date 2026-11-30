@@ -26,7 +26,11 @@ Owner rulings of 2026-11-30 bound the week:
 Done, by Sunday 2026-12-06, is measured, not asserted:
 
 . Every open pull request in the pilot cohort carries exactly one steward verdict, and the
-  verdict table is reproducible from recorded evidence (section 3.6).
+  verdict table is reproducible from recorded evidence: each row's archived evidence record
+  (H1) is replayed through the verdict function and gives the stored verdict. Measured at the
+  Sunday sweep and again once the longest `timeout_minutes` in the cohort has passed; an
+  `Unsettled` record (3.4) counts only at the first read, and by the second every PR must have a
+  settled verdict.
 . No pilot repository has a required context that nothing produces (zero phantom contexts).
 . No pilot pull request is blocked by a failure it did not introduce without that being named
   CI-BROKEN, with a cause and an owner of the fix.
@@ -305,7 +309,8 @@ BrokenCause ::= Inherited        -- the same check fails on the base
               | Phantom          -- required context nothing produces
               | NeverOnBase      -- required check has no observation on the base (canary violated)
               | TriggerGap       -- required check not triggered on PRs (path filter / if:)
-              | Infra Infra      -- see below; never PR-BROKEN
+              | HeadNotRun       -- required check skipped or cancelled on the head, unconditional workflow
+              | Infra Infra      -- see below; PR-BROKEN only for workflow-cannot-start (3.5)
 
 Infra ::= StartupFailure | Billing | RunnerUnavailable | RateLimited | Timeout
 ----
@@ -327,9 +332,14 @@ For pull request `p` with head `H`, base branch `B`, base tip `T` and merge base
 * *Base observation* `obs(B*, c)`: the same, at the newest commit `B*` on the first-parent chain
   from `T` back to `M` (bounded to 30 commits) that has a *completed* observation of `c`. Two
   values are kept: at `T` (or nearest) and at `M`.
-* *Failure signature* `sig`: failing step names plus normalised annotation messages (numbers,
-  paths under `/home/runner`, timestamps and SHAs masked). Used only to separate "same failure as
-  base" from "new failure in an already-red check".
+* *Failure signature* `sig`: failing step names, normalised annotation messages (numbers, paths
+  under `/home/runner`, timestamps and SHAs masked) and, where the run reports them, the identities
+  of the individual failing tests (from the umbrella's parsed TAP or count output, or the
+  job's test report). Used only to separate "same failure as base" from "new failure in an
+  already-red check". A signature is *strong* if it holds at least one individual failure
+  identity (a failing test name or a non-empty annotation message), otherwise *weak* (step names
+  only). Two weak signatures are never treated as equal: equal step names prove nothing about which
+  tests failed.
 * *Mergeability*: `mergeable`, `mergeable_state`, review decision, unresolved threads, labels,
   draft flag, author, linked issues, other open PRs from the same head branch or with the same
   head tree.
@@ -343,8 +353,16 @@ headers in the evidence fetch itself → `RateLimited`; `Pending(since)` older t
 
 === 3.3 Derivation (first match wins; total by construction)
 
-Each step is a pure predicate on the evidence record. The last step has no condition, so every
-record gets exactly one verdict.
+Each step is a pure predicate on the evidence record. Steps 6 to 8 require every required check to
+be `Pass` on `H`; step 5 catches every record where that is not so, so the last step can be
+unconditional and every record still gets exactly one verdict (or `Unsettled`, 3.4).
+
+Two helper sets, for each `c ∈ R(p)`:
+
+* `cured(c)` iff `obs(H,c) = Fail(s)`, `obs(M,c) = Fail(s)` and `obs(T,c) = Pass`: the head carries
+  a failure the base has since fixed.
+* `introduced(c)` iff `obs(H,c) = Fail(s)`, not `cured(c)`, and either `obs(T,c) = Pass`, or
+  `obs(T,c) = Fail(s')` with `s ≠ s'` or with either signature weak.
 
 . *SUPERSEDED/CONFUSED* if any of: `H` is an ancestor of `T` (content already landed); the PR's
   tree equals the base tree (empty diff); another open PR has the same head tree or the same head
@@ -356,30 +374,38 @@ record gets exactly one verdict.
   *WAITING-ON-OWNER* is wrong and *unknown* is forbidden, so it is recorded as CONFLICT with
   reason `mergeability-not-computed` and re-checked next sweep. (A bounded, named fallback, not a
   silent unknown.)
-. *PR-BROKEN* if some `c ∈ R(p)` has `obs(H,c) = Fail(s)` and either `obs(T,c) = Pass`, or
-  `obs(T,c) = Fail(s')` with `s ≠ s'` (a new failure inside an already-red check). The
-  `introduced` list names them. PR-BROKEN outranks CI-BROKEN: the author's part is actionable now;
-  the base part is the steward's anyway. Also PR-BROKEN `workflow-cannot-start` (owner ruling on
-  3.5): a workflow run on `H` ended `startup_failure` (or zero jobs), the PR's diff touches that
-  workflow's file, and the same workflow starts on `T`.
-. *CI-BROKEN* if some `c ∈ R(p)` has any of: `obs(H,c) = Fail(s)` and `obs(T,c) = Fail(s)`
-  (`Inherited`); `obs(M,c) = Fail` and `obs(T,c) = Pass` (`CuredOnBase`: action is "update the
-  branch"); `c` has no producer in any workflow on `B` (`Phantom`); `obs(T..M, c)` has no
-  completed observation (`NeverOnBase`); `obs(H,c) = NotRun` while `obs(T,c) = Pass` and the
-  producing workflow is path-filtered or conditional (`TriggerGap`); `obs(H,c) = Infra(k)`
-  (`Infra k`), other than the `workflow-cannot-start` case above. Billing, runner, rate-limit and
-  timeout causes are never PR-BROKEN.
-. *Pending*: if some required `c` is `Pending(since)` within its timeout, the sweep does not
-  guess. See 3.4.
+. *PR-BROKEN* if some `c` is `introduced(c)`; the `introduced` list names them. A weak-signature
+  match counts as introduced here because inheritance cannot be shown; the steward's note says
+  "same step also red on base; weak signature" so the author is not sent hunting blindly. Also
+  PR-BROKEN `workflow-cannot-start` (owner ruling on 3.5): a workflow run on `H` ended
+  `startup_failure` (or zero jobs), the PR's diff touches that workflow's file, and the same
+  workflow starts on `T`. PR-BROKEN outranks CI-BROKEN: the author's part is actionable now; the
+  base part is the steward's anyway.
+. *CI-BROKEN* if some `c ∈ R(p)` has any of: `obs(H,c) = Fail(s)` and `obs(T,c) = Fail(s)` with
+  `s` strong (`Inherited`); `cured(c)` (`CuredOnBase`: action is "update the branch"); `c` has no
+  producer in any workflow on `B` (`Phantom`); `obs(T..M, c)` has no completed observation
+  (`NeverOnBase`); `obs(H,c) = NotRun` while `obs(T,c) = Pass` and the producing workflow is
+  path-filtered or conditional (`TriggerGap`); `obs(H,c) = Infra(k)` (`Infra k`), other than the
+  `workflow-cannot-start` case above. Billing, runner, rate-limit and timeout causes are never
+  PR-BROKEN.
+. *Pending*: if some required `c` is `Pending(since)` within its timeout, the record is
+  `Unsettled` (3.4).
+. *CI-BROKEN `HeadNotRun`* if some required `c` is still not `Pass` on `H` -- in practice `NotRun`
+  (skipped or cancelled) on an unconditional workflow, whatever `T` shows. The steward re-runs a
+  cancelled run once (standards STANDING-RULES L72: at most once); if it is still not run, the
+  cause is a gate or workflow defect to fix at source. This step is the guard that keeps steps 6
+  to 8 from ever seeing a missing check.
 . *WAITING-ON-OWNER* if every required check passes and the only blockers are owner-only acts:
   the `gate-change-approved` label on a PR touching gate files; a ruleset, secret, tag or
   settings change named in the PR; a question to the owner in the PR's latest steward note;
-  a draft PR whose author marked it "waiting on owner".
+  *or the PR is a draft* (act: `mark-ready-for-review`; in this estate the owner marks drafts
+  ready).
 . *NEEDS-REVIEW* if every required check passes and a review condition blocks: `CHANGES_REQUESTED`
   standing, unresolved review threads where the ruleset requires resolution, required approvals
   missing, or `mergeable_state == blocked` with no other named cause.
-. *READY* otherwise: every required check passes on `H`, mergeable, no blocking review, not a draft.
-  READY means "the owner's merge button succeeds now".
+. *READY* otherwise. By the steps above this means: every required check passes on `H`, mergeable,
+  not a draft, no owner act and no review blocker. READY means "the owner's merge button succeeds
+  now".
 
 === 3.4 Pending, without an "unknown"
 
@@ -394,7 +420,9 @@ their timeout has no settled verdict yet. Two options:
 * *Option B -- most dependable "exactly seven"*: fold it into NEEDS-REVIEW with blocker
   `checks-running`. Simpler for Haiku, but it lies slightly: nobody needs to review anything.
 
-*Owner ruling 2026-11-30: Option A* (Unsettled with a deadline).
+*Owner ruling 2026-11-30: Option A* (Unsettled with a deadline). `deadline` = the oldest pending
+run's start + the profile's `timeout_minutes`, so an `Unsettled` record never outlives one timeout;
+the done criterion in section 0 is measured twice for this reason.
 
 === 3.5 A start failure the PR caused (ruled)
 
@@ -415,8 +443,9 @@ edit is PR-BROKEN; billing and runner start failures stay Infra. Section 3.3 is 
 . *Totality*: every evidence record maps to exactly one verdict (or `Unsettled` before its
   deadline). In Rust this is the exhaustive `match`; the fixture corpus covers every arm.
 . *Determinism*: same evidence → same verdict; the function reads no clock except `evidence_at`.
-. *No blame for the base*: if `obs(T,c) = Fail(s)` and `obs(H,c) = Fail(s)` for every failing
-  `c`, the verdict is not PR-BROKEN.
+. *No blame for the base*: if, for every failing `c`, `obs(T,c) = Fail(s)` and `obs(H,c) =
+  Fail(s)` with `s` strong, or `cured(c)`, the verdict is not PR-BROKEN.
+. *Replayable*: the archived evidence record alone (no API read) reproduces the verdict.
 . *Infra is never PR-BROKEN*, except `workflow-cannot-start` as defined in 3.3 (ruling on 3.5):
   `Billing`, `RunnerUnavailable`, `RateLimited` and `Timeout` never yield PR-BROKEN, and a
   `StartupFailure` yields it only when the PR's diff touches that workflow and it starts on `T`.
@@ -446,11 +475,21 @@ introduces" true at merge time:
 
 * *Option 1 -- most elegant (recommended)*: `ci-gate` gains a per-profile `"differential": true`.
   For each required check that fails on the head, the gate reads the same check at the base tip;
-  if it fails there with the *same signature*, the gate passes it with the description
-  `inherited: <check> red on <base>@<sha7>` and the step summary lists it. Two guards stop rot:
-  a *base-red budget* (an inherited failure older than 7 days on the base blocks again), and
-  *signature equality* (a new failure inside a red check still blocks). Canaried on this repository
-  first (section 4.3).
+  if it fails there with the *same strong signature* (3.2), the gate passes it with the description
+  `inherited: <check> red on <base>@<sha7>` and the step summary lists it. Three guards:
+  a *base-red budget* (an inherited failure older than 7 days on the base blocks again);
+  *strong signature equality* (a new failure inside a red check still blocks, and a weak signature
+  -- step names only, no failing-test identity or annotation message -- never establishes
+  inheritance, so the gate blocks and the steward routes the base defect to S-work); and
+  *freshness*: every `inherited:` success is tied to the base SHA it was judged against, and the
+  gate's default-branch evaluator, which already runs on every completed workflow run of the
+  default branch, re-evaluates each open PR whose standing status begins `inherited:` whenever the
+  base tip moves. If the check is now green on the new tip while still red on the head, the status
+  becomes `failure`. The residual window between the base turning green and that re-evaluation is
+  the same last-writer-wins window documented for the interim gate (`docs/CI-GATE.adoc`, "Residual
+  limit"); the stronger control is `strict_required_status_checks_policy: true` (head must be up
+  to date with base), not chosen because it forces every PR to rebase on every base move.
+  Canaried on this repository first (section 4.3).
 * *Option 2 -- most dependable and auditable*: an *acknowledged-breakage ledger*,
   `profiles/ci-gate/<owner>/<repo>.broken.json`, entries `{check, base_sha, signature, until,
   issue}`, opened by the steward as a draft PR here and merged by the owner. The gate passes an
@@ -533,6 +572,22 @@ callers that cannot start (retired `pull_request_target` guard caller; callers p
 longer reachable). Producer fixes are Sonnet PRs; ruleset edits are the owner's
 (standards' `scripts/retire-phantom-contexts.sh`, report-only unless the owner passes `--apply`).
 
+*Order, and a deadlock the ruled order creates.* The ruling (2026-11-30) puts rulesets and phantom
+retirement *after* the canary evidence. For the gate ruleset that is right. But a phantom that is
+not the gate context (proven-tests-and-benches #114 waits on 16 of them) blocks *every* PR on that
+branch, including the S8 caller PR that must merge before the gate can show a green run on the
+default branch -- so the canary evidence can never arrive. (A missing `CI/gate` alone does not
+deadlock: the caller PR's own `gate-pr` job posts it.) Proposed refinement, *pending the owner's
+confirmation through the hub*:
+
+. *Phase 1, before canary*: retire the phantoms that are *not* the gate context. This only removes
+  requirements that nothing can ever satisfy; it adds none and weakens no running check.
+. Merge the S8 caller PR; collect the canary evidence (4.3).
+. *Phase 2, after canary*: add the one-context gate ruleset (Appendix C).
+
+Without the refinement, repositories with non-gate phantoms stay blocked and are reported
+CI-BROKEN `Phantom` until the owner acts.
+
 == 5. Pilot cohort (15 repositories)
 
 Selection rule: every language/profile class at least once, the eight queue repositories, and the
@@ -588,7 +643,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 [cols="1,4,1,4",options="header"]
 |===
 |WP |Work |Est. |Done when
-|H1 |Daily at 13:00Z (the estate master schedule): run `squabble verdict` over the cohort, write `docs/evidence/pr-verdicts/<date>.json` and a table (one row per PR: verdict, cause, next actor, evidence SHA). Until S3 lands, use `squabble board` and map reasons by hand with the table in 3.3, marking `ChecksRed` as "split pending". |20 min/day |Every open pilot PR in exactly one row; row count equals the open-PR count read the same minute.
+|H1 |Daily at 13:00Z (the estate master schedule): run `squabble verdict` over the cohort, write `docs/evidence/pr-verdicts/<date>.json` holding, per PR, the *full evidence record* of 3.2 as observed at `evidence_at` (S1 schema: head, base-tip and merge-base observations with signatures, ruleset contexts, review decision, unresolved threads, labels, draft flag, mergeability) plus the verdict, and a table (one row per PR: verdict, cause, next actor, evidence SHA). Until S3 lands, use `squabble board` and map reasons by hand with the table in 3.3, marking `ChecksRed` as "split pending". |20 min/day |Every open pilot PR in exactly one row; row count equals the open-PR count read the same minute; replaying each archived record gives the stored verdict.
 |H2 |For each *new* CI-BROKEN cause (by check + signature): open one issue here naming check, base SHA, signature, cause; assign to Sonnet. Never more than one issue per cause. |-- |No duplicate issues; each cause links its fix PR within 2 days or is escalated to the owner list.
 |H3 |*Close-list*: SUPERSEDED/CONFUSED PRs with the reason and the newer PR; posted to the hub, never acted on. |-- |Owner can close from the list without opening each PR.
 |H4 |*Owner list*: WAITING-ON-OWNER and READY PRs, grouped by repository. |-- |Owner sees exactly what needs them.
@@ -739,6 +794,10 @@ and is advisory only (#153). No new test categories.
 Precondition per repository: the profile entry for every required check carries canary evidence
 (4.3), the caller sits on the default branch, and the gate context has posted `success` on the
 default-branch head. Only then:
+
+If the owner confirms the two-phase refinement in 4.4, step 2 below (non-gate phantoms only) runs
+*first*, before the caller PR and the canary; step 1 stays after the canary. If a repository's
+Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds nothing for that repository.
 
 *1. Add one gate ruleset* (a separate ruleset, so Branch-Floor stays as canon defines it):
 
