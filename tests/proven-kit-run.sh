@@ -25,6 +25,10 @@ kit "printf '%s' '$(report 0 0 0 proven/test-report/v2 regression rust true)' > 
 kit "exit 0"; run; expect 'exit 0 without any report is a failure (a pass nobody counted)' 1 "no report"
 kit "printf '%s' '$(report 0 0 0)' > \"\$report\"; exit 0"; run; expect 'exit 0 with executed 0 is a failure (ER-A8)' 1 "executed is 0"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v1)' > \"\$report\"; exit 0"; run; expect 'a v1 report is refused (the shape PTB writes today)' 1 "schema is"
+# category 18 has the wire id `coupling` (not `drift`): the consumer passes the id through verbatim
+runc() { OUT=$(bash "$V" "$work/kit" "$1" rust "$work/repo" "$work/out/report.json" 2>&1); RC=$?; }
+kit "[[ \$cat == coupling ]] || exit 2; printf '%s' '$(report 3 3 0 proven/test-report/v2 coupling)' > \"\$report\"; exit 0"; runc coupling; expect 'the category id coupling reaches the kit verbatim and passes' 0 "passed (3 executed)"
+kit "[[ \$cat == coupling ]] || exit 2; exit 0"; runc drift; expect 'the retired id drift is an unknown category: exit 2, never a pass' 2 "performed no check"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v2 unit)' > \"\$report\"; exit 0"; run; expect 'a report for another category is refused' 1 "category is"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v2 regression python)' > \"\$report\"; exit 0"; run; expect 'a report for another language is refused' 1 "lang is"
 kit "printf '%s' '$(report 5 3 1)' > \"\$report\"; exit 0"; run; expect 'executed != passed + failed is refused' 1 "not passed + failed"

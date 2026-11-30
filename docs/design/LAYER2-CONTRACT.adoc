@@ -13,7 +13,7 @@ kit/run <category> --lang <lang> --root <dir> --report <path>
 ----
 
 * `kit/run` is an executable at the root of a PTB checkout *pinned at a signed tag* (`kit-vX.Y.Z`; a full SHA is accepted for trials, never for a released caller).
-* `<category>` is a standards category id (`[a-z0-9-]+`, for example `unit`, `regression`, `e2e`, `reflexive`, `contract`, `drift`). `kit/run` must refuse an id it does not implement with exit 2 (never exit 0).
+* `<category>` is a standards category id (`[a-z0-9-]+`, for example `unit`, `regression`, `e2e`, `reflexive`, `contract`, `coupling`). `kit/run` must refuse an id it does not implement with exit 2 (never exit 0).
 * `<lang>` is a language the repository declares (or `all`); `<dir>` is the repository root (or the language root); `<path>` is where the report is written. `kit/run` writes nothing outside `<path>` and its own scratch space.
 
 == 2. Exit status (one meaning each)
@@ -27,6 +27,19 @@ kit/run <category> --lang <lang> --root <dir> --report <path>
 |===
 
 Any other status is treated as 2. A kit that prints `SKIPPED` and exits 0 violates this contract (PTB's `scripts/ci-build.sh` does today; see below).
+
+=== 2.1 Subject layout of the `contract` category
+
+Category 18 has the wire id `coupling` (not `drift`) everywhere: in this contract, in `scripts/proven-kit-run.sh` and in its tests. PTB's v3 label for it is "Coupling". The `contract` category (C ABI) reads its subjects from this layout under `<root>`:
+
+----
+<root>/.proven-kit/contract/c-abi/<name>/{header.h,consumer.c,lib.a}
+----
+
+* One `<name>` directory is *one executed check*; `executed` counts those directories that were run.
+* A missing `<root>/.proven-kit/contract/c-abi/` directory, or zero `<name>` directories, exits 2 (no check performed), never 0.
+* If any check cannot run (a missing member file, a missing tool), the *whole run* exits 2; a partial pass is never reported as a pass.
+* The owner chose to amend this contract first; PTB #139 then follows it.
 
 == 3. Report (the members layer 3 reads)
 
@@ -59,6 +72,6 @@ The umbrella `category` job (a later change) fetches PTB at the pin named in the
 
 == 6. What is not done (stated, not hidden)
 
-. *Producer side.* PTB has no `kit/run` on `main` today (its kit libraries for regression, drift, reflexive and E2E are in its draft PR #128, not merged), and its framework writes report schema v1, which its own v2 validator (`proven-evidence emit`) rejects (design 1.2). `ci-build.sh` exits 0 after printing `SKIPPED`. The precise PTB spec is handed to the PTB session by the hub.
+. *Producer side.* PTB has no `kit/run` on `main` today (its kit libraries for regression, coupling, reflexive and E2E are in its draft PR #128, not merged), and its framework writes report schema v1, which its own v2 validator (`proven-evidence emit`) rejects (design 1.2). `ci-build.sh` exits 0 after printing `SKIPPED`. The precise PTB spec is handed to the PTB session by the hub.
 . *Umbrella wiring.* `proven.yml` and `tools/proven-gate` do not yet call `proven-kit-run.sh`; no category runs through PTB yet. The design's done-criterion for S11 ("one category runs in `proven.yml` through a PTB primitive at a pin, on proven-cicd and one pilot") is therefore *not met*.
 . *Category choice.* The design asks for whichever of regression or E2E lands in PTB first. Neither is on PTB `main`; `unit` is already run natively by the umbrella and would prove nothing about the contract.
