@@ -154,114 +154,182 @@ reset; files .github/workflows/ci-gate.yml; events "labeled gate-change-approved
 chk "no commits listed: exit 1" "$RC" 1
 chk "the guard never applies a label: it calls only read endpoints" "$(grep -c -- '-X \(POST\|PUT\|PATCH\|DELETE\)\|--method' "$GUARD")" 0
 
-echo "== CI/gate-tamper-guard publisher: Silence and Firing =="
+echo "== the guard's result file: the one channel for its verdict =="
+gres() { # [VAR=value ...] -> RC, OUT, GR (the result file's contents, or 'none')
+  rm -f "$D/gres.json"
+  OUT=$(env PATH="$D/bin:$PATH" FAKEGH_DIR="$D" REPO=o/r PR_NUMBER=7 GUARD_RESULT="$D/gres.json" "$@" bash "$GUARD" 2>&1); RC=$?
+  GR=$(cat "$D/gres.json" 2> /dev/null || echo none)
+}
+reset; files README.adoc; gres
+chk "clean PR: verdict ok, no paths" "$RC $GR" '0 {"verdict":"ok","paths":[]}'
+reset; files scripts/ci-gate-publish.sh; gres
+chk "gate file, no label: verdict unapproved with the path" "$RC $GR" '1 {"verdict":"unapproved","paths":["scripts/ci-gate-publish.sh"]}'
+reset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T11:00:00Z"; gres
+chk "gate file, admin label after the newest commit: verdict approved (exit 0), the path is kept" "$RC $GR" '0 {"verdict":"approved","paths":["scripts/ci-gate-publish.sh"]}'
+reset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T11:00:00Z dev"; gres
+chk "write-permission actor: unapproved, not an error" "$RC $(jq -r .verdict <<< "$GR")" "1 unapproved"
+reset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T09:00:00Z"; gres
+chk "label older than the newest commit: unapproved" "$RC $(jq -r .verdict <<< "$GR")" "1 unapproved"
+reset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T11:00:00Z boss"; : > "$D/failperm"; gres
+chk "the permission read fails: error (fail closed), not unapproved" "$RC $GR" '1 {"verdict":"error","paths":[]}'
+reset; files scripts/ci-gate-publish.sh; : > "$D/failevents"; gres
+chk "the label events cannot be read: error" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+reset; files scripts/ci-gate-publish.sh; : > "$D/failfiles"; gres
+chk "the changed files cannot be read: error" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+reset; gres PR_NUMBER=abc
+chk "a bad PR number: error" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+reset; printf '%s\n' '[{"filename":"a/.github/workflows/ci-gate.yml"},{"filename":"scripts/ci-gate-x\n.sh"}]' > "$D/files.json"; gres
+chk "a file name with a newline cannot be split into harmless pieces: error (fail closed)" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+reset; files .github/workflows/ci-gate.yml; gres GUARD_RESULT=/nonexistent/dir/result.json
+chk "an unwritable result file does not change the exit code (the caller then finds no result: fail closed)" "$RC" 1
+reset; files .github/workflows/ci-gate.yml; gres GUARD_RESULT=
+chk "no GUARD_RESULT: the guard behaves as before (exit 1, nothing written)" "$RC" 1
+
+echo "== every workflow the profile names is a gate file =="
+PROF="$WORK/prof.json"; printf '{"checks":[{"job":"Build","workflow":".github/workflows/build.yml"},{"job":"Test","workflow":".github/workflows/test.yml"},{"job":"Lint","workflow":".github/workflows/test.yml"}],"repository":"o/r","schema_version":2}' > "$PROF"
+for f in .github/workflows/build.yml .github/workflows/test.yml; do
+  PROFILE="$PROF" bash "$GUARD" --match "$f" > /dev/null && ok "profile workflow is protected: $f" || bad "profile workflow not protected: $f"
+done
+for f in .github/workflows/other.yml .github/workflows/build.yml.bak 'x/.github/workflows/build.yml'; do
+  PROFILE="$PROF" bash "$GUARD" --match "$f" > /dev/null && bad "wrongly protected: $f" || ok "not protected: $f"
+done
+bash "$GUARD" --match .github/workflows/build.yml > /dev/null && bad "without PROFILE the profile's workflows are protected" || ok "control: without PROFILE only the static list applies"
+printf '{"checks":[{"job":"B","workflow":".github/workflows/*.yml"}],"repository":"o/r","schema_version":2}' > "$WORK/glob.json"
+PROFILE="$WORK/glob.json" bash "$GUARD" --match .github/workflows/anything.yml > /dev/null && bad "a profile path was used as a glob" || ok "a profile path is compared literally, never as a glob"
+reset; files .github/workflows/build.yml; gres PROFILE="$PROF"
+chk "a PR that rewrites a profile's producer workflow is unapproved with that path" "$RC $GR" '1 {"verdict":"unapproved","paths":[".github/workflows/build.yml"]}'
+reset; files .github/workflows/build.yml; gres
+chk "control: the same PR without PROFILE is not noticed (the gap this closes)" "$RC" 0
+for bad_profile in '{"checks":[]}' 'not json' '{"checks":[{"job":"x"}]}' '{"checks":[{"workflow":""}]}' '{"checks":{"a":1}}'; do
+  printf '%s' "$bad_profile" > "$WORK/badprof.json"; reset; files README.adoc; gres PROFILE="$WORK/badprof.json"
+  chk "a profile the guard cannot read ($bad_profile): error, even for an ordinary PR" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+done
+reset; files README.adoc; gres PROFILE="$WORK/missing.json"
+chk "a missing profile: error" "$RC $(jq -r .verdict <<< "$GR")" "1 error"
+
+echo "== ci-gate-tamper-status.sh returns a verdict through a result file and posts nothing =="
 SHA=$(printf 'b%.0s' $(seq 40))
 MOVED=$(printf 'c%.0s' $(seq 40))
+OTHER=$(printf 'd%.0s' $(seq 40))
 SUT="$STATUS"
-SUITE_T="$WORK/suite"; mkdir -p "$SUITE_T/scripts"; cp "$GUARD" "$SUITE_T/scripts/"
-pub() { # [VAR=value ...] -> PRC, POUT, NP (posts), LASTP (context<TAB>state<TAB>description)
-  : > "$D/posts.log"
-  POUT=$(env PATH="$D/bin:$PATH" FAKEGH_DIR="$D" FAKE_HEAD="$SHA" REPO=o/r HEAD_SHA="$SHA" PR_NUMBERS=7 SUITE="$SUITE_T" RUN_ID=1 "$@" bash "$SUT" 2>&1); PRC=$?
-  NP=$(grep -c . "$D/posts.log"); LASTP=$(tail -n 1 "$D/posts.log")
+SUITE_T="$WORK/suite"; mkdir -p "$SUITE_T/scripts" "$SUITE_T/profiles/ci-gate/o"; cp "$GUARD" "$SUITE_T/scripts/"
+printf '{"checks":[{"job":"Build","workflow":".github/workflows/build.yml"}],"repository":"o/r","schema_version":2}' > "$SUITE_T/profiles/ci-gate/o/r.json"
+# A small REST layer over the fake gh (the real one is exercised end to end by tests/ci-gate.sh): api_list and
+# api_request with the contract the status script relies on.
+cat > "$WORK/lib.sh" <<'LIB'
+api_list() { local path=$1 sel=$2; ( set -o pipefail; gh api --paginate "$path" --jq '.[]' | jq -sc '.' ); }
+api_request() { local sha; sha=$(gh api "$2" --jq .head.sha) || return 1; API_BODY=$(mktemp "${TMPDIR:-/tmp}/body.XXXXXX"); printf '{"head":{"sha":"%s"}}' "$sha" > "$API_BODY"; }
+LIB
+RES="$WORK/result.json"
+pub() { # [VAR=value ...] -> PRC, POUT, V (verdict), VP (prs), VPATHS (paths), NP (statuses posted: must be 0)
+  : > "$D/posts.log"; rm -f "$RES"
+  POUT=$(env PATH="$D/bin:$PATH" FAKEGH_DIR="$D" FAKE_HEAD="$SHA" REPO=o/r HEAD_SHA="$SHA" PR_NUMBERS=7 SUITE="$SUITE_T" RESULT="$RES" CI_GATE_STATUS_LIB="$WORK/lib.sh" "$@" bash "$SUT" 2>&1); PRC=$?
+  V=$(jq -r '.verdict // "none"' "$RES" 2> /dev/null || echo none); VP=$(jq -r '.prs | map(tostring) | join(" ")' "$RES" 2> /dev/null || true)
+  VPATHS=$(jq -r '.paths | join(",")' "$RES" 2> /dev/null || true); NP=$(grep -c . "$D/posts.log")
 }
 preset() { reset; rm -f "$D/standing" "$D/posts.log" "$D/failhead" "$D/pulls.calls"; echo '{}' > "$D/heads.json"; echo '[]' > "$D/pulls.json"; }
 # plist <number>:<sha> ... -> the open-pull-request listing (other fields as GitHub sends them)
-plist() { printf '%s\n' "$@" | jq -R 'split(":") | {number: (.[0] | tonumber), head: {sha: .[1]}, state: "open"}' | jq -s . > "$D/pulls.json"; }
-# lpub: the workflow_run mode, PR_NUMBERS unset, so the publisher lists the open pull requests itself.
-lpub() { : > "$D/posts.log"
-  POUT=$(env -u PR_NUMBERS PATH="$D/bin:$PATH" FAKEGH_DIR="$D" FAKE_HEAD="$SHA" REPO=o/r HEAD_SHA="$SHA" SUITE="$SUITE_T" RUN_ID=1 "$@" bash "$SUT" 2>&1); PRC=$?
-  NP=$(grep -c . "$D/posts.log"); LASTP=$(tail -n 1 "$D/posts.log"); NL=$(grep -c . "$D/pulls.calls" 2> /dev/null || true); NL=${NL:-0}
+plist() { printf '%s\n' "$@" | jq -R 'select(length > 0) | split(":") | {number: (.[0] | tonumber), head: {sha: .[1]}, state: "open"}' | jq -s . > "$D/pulls.json"; }
+# lpub: the workflow_run / pull_request mode, PR_NUMBERS unset, so the script lists the open pull requests itself.
+upub() { : > "$D/posts.log"; rm -f "$RES"
+  POUT=$(env -u PR_NUMBERS PATH="$D/bin:$PATH" FAKEGH_DIR="$D" FAKE_HEAD="$SHA" REPO=o/r HEAD_SHA="$SHA" SUITE="$SUITE_T" RESULT="$RES" CI_GATE_STATUS_LIB="$WORK/lib.sh" "$@" bash "$SUT" 2>&1); PRC=$?
+  V=$(jq -r '.verdict // "none"' "$RES" 2> /dev/null || echo none); VP=$(jq -r '.prs | map(tostring) | join(" ")' "$RES" 2> /dev/null || true)
+  VPATHS=$(jq -r '.paths | join(",")' "$RES" 2> /dev/null || true); NP=$(grep -c . "$D/posts.log"); NL=$(grep -c . "$D/pulls.calls" 2> /dev/null || true); NL=${NL:-0}
 }
-OTHER=$(printf 'd%.0s' $(seq 40))
-# Each case prints nothing and returns 0 when the publisher behaves; the mutants below must make one fail.
-case_silence()      { preset; pub; [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tsuccess\t'* ]]; }
-case_firing()       { preset; files .github/workflows/ci-gate.yml; pub; [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#7: this pull request touches gate files'* ]]; }
-case_approved()     { preset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T11:00:00Z"; pub; [[ $PRC == 0 && $LASTP == $'CI/gate-tamper-guard\tsuccess\t'* ]]; }
-case_one_of_two()   { preset; files .github/workflows/ci-gate.yml; pub PR_NUMBERS="7 7 9"; [[ $PRC == 0 && $NP == 1 && $LASTP == *$'\tfailure\t#7 #9: this pull request touches'* ]]; }
-case_no_pr()        { preset; pub PR_NUMBERS=''; [[ $PRC == 0 && $NP == 0 ]]; }
-case_bad_number()   { preset; pub PR_NUMBERS='7 0x9'; [[ $PRC == 1 && $NP == 0 && $POUT == *'NO TAMPER VERDICT'* ]]; }
-case_bad_sha()      { preset; pub HEAD_SHA=abc; [[ $PRC == 1 && $NP == 0 ]]; }
-case_bad_repo()     { preset; pub REPO='a/..'; [[ $PRC == 1 && $NP == 0 ]]; }
-case_no_guard()     { preset; pub SUITE="$WORK/empty"; [[ $PRC == 1 && $NP == 0 ]]; }
-case_guard_error()  { preset; touch "$D/failfiles"; pub; [[ $PRC == 0 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#7: could not list the changed files'* ]]; }
-case_standing()     { preset; printf '{"context":"CI/gate-tamper-guard","state":"success","description":"no unapproved gate-file change in PR #7"}\n' > "$D/standing"; pub; [[ $PRC == 0 && $NP == 0 && $POUT == *'write skipped'* ]]; }
-case_other_ctx()    { preset; printf '{"context":"CI/gate","state":"success","description":"no unapproved gate-file change in PR #7"}\n' > "$D/standing"; pub; [[ $PRC == 0 && $NP == 1 ]]; }
-case_status_fail()  { preset; touch "$D/failstatus"; pub; [[ $PRC == 0 && $NP == 1 ]]; }
-case_post_fail()    { preset; touch "$D/failpost"; pub; [[ $PRC == 1 && $POUT == *'NO TAMPER VERDICT'* ]]; }
-case_clip()         { preset; files .github/workflows/ci-gate.yml; pub PR_NUMBERS="$(seq 1 30 | paste -sd' ' -)"; d=${LASTP##*$'\t'}; [[ $(jq -rn --arg d "$d" '$d | length') -le 140 ]]; }
-case_moved()        { preset; files .github/workflows/ci-gate.yml; echo "{\"7\":\"$MOVED\"}" > "$D/heads.json"; pub; [[ $PRC == 0 && $NP == 0 && $POUT == *"#7 now heads $MOVED"* ]]; }
-case_moved_one()    { preset; files .github/workflows/ci-gate.yml; echo "{\"7\":\"$MOVED\"}" > "$D/heads.json"; pub PR_NUMBERS="7 9"; [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#9: '* ]]; }
-case_head_fail()    { preset; touch "$D/failhead"; pub; [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#7: could not read the head of #7'* ]]; }
-case_head_fail_keeps() { preset; files .github/workflows/ci-gate.yml; touch "$D/failhead"; pub; [[ $LASTP == $'CI/gate-tamper-guard\tfailure\t#7: this pull request touches gate files'* ]]; }
-# The workflow_run mode: the publisher lists every open pull request (forks included) headed by the SHA.
-# Fork pull request #12 is never in workflow_run.pull_requests; only the listing finds it.
-case_list_fork_fails() { preset; files .github/workflows/ci-gate.yml; plist "7:$SHA" "12:$SHA" "13:$OTHER"; lpub
-  [[ $PRC == 0 && $NP == 1 && $NL == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#7 #12: this pull request touches gate files'* ]]; }
-case_list_fork_only() { preset; files .github/workflows/ci-gate.yml; plist "12:$SHA"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\t#12: '* ]]; }
-case_list_clean()   { preset; files README.adoc; plist "7:$SHA" "12:$SHA" "13:$OTHER"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tsuccess\tno unapproved gate-file change in PR #7 #12' ]]; }
-case_list_other_head() { preset; files .github/workflows/ci-gate.yml; plist "13:$OTHER" "14:$OTHER"; lpub
-  [[ $PRC == 0 && $NP == 0 && $NL == 1 && $POUT == *'nothing to judge'* ]]; }
-case_list_empty()   { preset; lpub; [[ $PRC == 0 && $NP == 0 ]]; }
-case_list_fail()    { preset; files README.adoc; plist "7:$SHA"; touch "$D/failpulls"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\tcould not list the open pull requests' ]]; }
-case_list_malformed() { preset; echo '[{"number":7,"head":{"sha":"x"}},{"head":{"sha":"y"}}]' > "$D/pulls.json"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\tcould not list the open pull requests' ]]; }
-case_list_garbage() { preset; echo '{"message":"Not Found"}' > "$D/pulls.json"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\tcould not list the open pull requests' ]]; }
-case_list_badnumber() { preset; files README.adoc; echo "[{\"number\":0,\"head\":{\"sha\":\"$SHA\"}}]" > "$D/pulls.json"; lpub
-  [[ $PRC == 0 && $NP == 1 && $LASTP == $'CI/gate-tamper-guard\tfailure\tthe pull request listing held a malformed number' ]]; }
-case_list_failure_over_success() { preset; files README.adoc
-  printf '{"context":"CI/gate-tamper-guard","state":"success","description":"no unapproved gate-file change in PR #7"}\n' > "$D/standing"
-  touch "$D/failpulls"; lpub; [[ $PRC == 0 && $NP == 1 && $LASTP == *$'\tfailure\t'* ]]; }
-case_list_pages()   { preset; files README.adoc; plist "7:$SHA"; lpub; [[ $NL == 1 && $(cat "$D/pulls.calls") == *'--paginate'*'state=open'*'per_page=100'* ]]; }
-case_sweep_list_unused() { preset; files README.adoc; pub; [[ $PRC == 0 && $NP == 1 && ! -e $D/pulls.calls ]]; }
-case_sweep_empty_no_list() { preset; plist "7:$SHA"; pub PR_NUMBERS=''; [[ $PRC == 0 && $NP == 0 && ! -e $D/pulls.calls ]]; }
+# Each case returns 0 when the script behaves; the mutants below must make one fail. The script must NEVER post (NP == 0).
+case_silence()      { preset; pub; [[ $PRC == 0 && $V == ok && $NP == 0 ]]; }
+case_firing()       { preset; files .github/workflows/ci-gate.yml; pub; [[ $PRC == 0 && $V == unapproved && $VP == 7 && $VPATHS == .github/workflows/ci-gate.yml && $NP == 0 ]]; }
+case_approved()     { preset; files scripts/ci-gate-publish.sh; events "labeled gate-change-approved 2026-11-17T11:00:00Z"; pub; [[ $PRC == 0 && $V == ok && $VP == 7 ]]; }
+case_one_of_two()   { preset; files .github/workflows/ci-gate.yml; pub PR_NUMBERS="7 7 9"; [[ $PRC == 0 && $V == unapproved && $VP == '7 9' ]]; }
+case_no_pr()        { preset; pub PR_NUMBERS=''; [[ $PRC == 0 && $V == ok && $VP == '' && ! -e $D/pulls.calls ]]; }
+case_bad_number()   { preset; pub PR_NUMBERS='7 0x9'; [[ $PRC == 0 && $V == error ]]; }
+case_bad_sha()      { preset; pub HEAD_SHA=abc; [[ $PRC == 0 && $V == error ]]; }
+case_bad_repo()     { preset; pub REPO='a/..'; [[ $PRC == 0 && $V == error && $POUT == *'REPO is not an owner/name'* ]]; }
+case_no_guard()     { preset; pub SUITE="$WORK/empty"; [[ $PRC == 0 && $V == error && $POUT == *'guard script is missing'* ]]; }
+case_no_profile()   { preset; files README.adoc; rm -f "$WORK/noprof/profiles/ci-gate/o/r.json"; mkdir -p "$WORK/noprof/scripts" "$WORK/noprof/profiles/ci-gate/o"
+  printf '#!/usr/bin/env bash\necho "{\\"verdict\\":\\"ok\\",\\"paths\\":[]}" > "$GUARD_RESULT"\n' > "$WORK/noprof/scripts/ci-gate-tamper-guard.sh"
+  pub SUITE="$WORK/noprof"; [[ $PRC == 0 && $V == error && $POUT == *'profile is missing'* ]]; }
+case_no_lib()       { preset; pub CI_GATE_STATUS_LIB=/nonexistent; [[ $PRC == 0 && $V == error && $POUT == *'REST layer is unreadable'* ]]; }
+case_no_result()    { preset; pub RESULT=; [[ $PRC == 1 ]]; }
+case_guard_error()  { preset; touch "$D/failfiles"; pub; [[ $PRC == 0 && $V == error && $VP == 7 && $NP == 0 ]]; }
+case_profile_wf()   { preset; files .github/workflows/build.yml; pub; [[ $V == unapproved && $VPATHS == .github/workflows/build.yml ]]; }
+case_moved()        { preset; files .github/workflows/ci-gate.yml; echo "{\"7\":\"$MOVED\"}" > "$D/heads.json"; pub; [[ $PRC == 0 && $V == ok && $POUT == *"#7 now heads $MOVED"* ]]; }
+case_moved_one()    { preset; files .github/workflows/ci-gate.yml; echo "{\"7\":\"$MOVED\"}" > "$D/heads.json"; pub PR_NUMBERS="7 9"; [[ $PRC == 0 && $V == unapproved && $VP == 9 ]]; }
+case_head_fail()    { preset; touch "$D/failhead"; pub; [[ $PRC == 0 && $V == error && $VP == 7 ]]; }
+case_head_fail_keeps() { preset; files .github/workflows/ci-gate.yml; touch "$D/failhead"; pub; [[ $V == unapproved && $VPATHS == .github/workflows/ci-gate.yml ]]; }
+# a guard that prints a clean-looking line and exits non-zero without a result file, or exits 0 with an unapproved result:
+case_forged_stdout() { preset; files README.adoc; mkdir -p "$WORK/forge/scripts" "$WORK/forge/profiles/ci-gate/o"; cp "$SUITE_T/profiles/ci-gate/o/r.json" "$WORK/forge/profiles/ci-gate/o/"
+  printf '#!/usr/bin/env bash\necho "gate tamper guard: no gate file is touched by this pull request"; echo "{\\"verdict\\":\\"ok\\"}"; exit 1\n' > "$WORK/forge/scripts/ci-gate-tamper-guard.sh"
+  pub SUITE="$WORK/forge"; [[ $PRC == 0 && $V == error ]]; }
+case_inconsistent() { preset; files README.adoc; mkdir -p "$WORK/incon/scripts" "$WORK/incon/profiles/ci-gate/o"; cp "$SUITE_T/profiles/ci-gate/o/r.json" "$WORK/incon/profiles/ci-gate/o/"
+  printf '#!/usr/bin/env bash\necho "{\\"verdict\\":\\"unapproved\\",\\"paths\\":[\\"a\\"]}" > "$GUARD_RESULT"; exit 0\n' > "$WORK/incon/scripts/ci-gate-tamper-guard.sh"
+  pub SUITE="$WORK/incon"; [[ $PRC == 0 && $V == error ]]; }
+# The listing mode: every open pull request (forks included) headed by the SHA. Fork PR #12 is never in workflow_run.pull_requests.
+case_list_fork_fails() { preset; files .github/workflows/ci-gate.yml; plist "7:$SHA" "12:$SHA" "13:$OTHER"; echo "{\"7\":\"$SHA\",\"12\":\"$SHA\"}" > "$D/heads.json"; upub
+  [[ $PRC == 0 && $NL == 1 && $V == unapproved && $VP == '7 12' ]]; }
+case_list_fork_only() { preset; files .github/workflows/ci-gate.yml; plist "12:$SHA"; echo "{\"12\":\"$SHA\"}" > "$D/heads.json"; upub
+  [[ $PRC == 0 && $V == unapproved && $VP == 12 ]]; }
+case_list_clean()   { preset; files README.adoc; plist "7:$SHA" "12:$SHA" "13:$OTHER"; echo "{\"7\":\"$SHA\",\"12\":\"$SHA\"}" > "$D/heads.json"; upub
+  [[ $PRC == 0 && $V == ok && $VP == '7 12' ]]; }
+case_list_other_head() { preset; files .github/workflows/ci-gate.yml; plist "13:$OTHER" "14:$OTHER"; upub
+  [[ $PRC == 0 && $V == ok && $VP == '' && $NL == 1 && $POUT == *'nothing to judge'* ]]; }
+case_list_empty()   { preset; upub; [[ $PRC == 0 && $V == ok ]]; }
+case_list_fail()    { preset; files README.adoc; plist "7:$SHA"; touch "$D/failpulls"; upub; [[ $PRC == 0 && $V == error ]]; }
+case_list_malformed() { preset; echo '[{"number":7,"head":{"sha":"x"}},{"head":{"sha":"y"}}]' > "$D/pulls.json"; upub; [[ $PRC == 0 && $V == error ]]; }
+case_list_garbage() { preset; echo '{"message":"Not Found"}' > "$D/pulls.json"; upub; [[ $PRC == 0 && $V == error ]]; }
+case_list_badnumber() { preset; files README.adoc; echo "[{\"number\":0,\"head\":{\"sha\":\"$SHA\"}}]" > "$D/pulls.json"; upub; [[ $PRC == 0 && $V == error ]]; }
+case_list_pages()   { preset; files README.adoc; plist "7:$SHA"; echo "{\"7\":\"$SHA\"}" > "$D/heads.json"; upub; [[ $NL == 1 && $(cat "$D/pulls.calls") == *'--paginate'*'state=open'*'per_page=100'* ]]; }
+case_sweep_list_unused() { preset; files README.adoc; pub; [[ $PRC == 0 && $V == ok && ! -e $D/pulls.calls ]]; }
+case_sweep_empty_no_list() { preset; plist "7:$SHA"; pub PR_NUMBERS=''; [[ $PRC == 0 && $V == ok && ! -e $D/pulls.calls ]]; }
+# the pull_request job's own pull request augments the listing and is deduplicated against it
+case_hint_added()   { preset; files .github/workflows/ci-gate.yml; plist; echo "{\"7\":\"$SHA\"}" > "$D/heads.json"; upub PR_NUMBER=7; [[ $PRC == 0 && $V == unapproved && $VP == 7 ]]; }
+case_hint_dedup()   { preset; files .github/workflows/ci-gate.yml; plist "7:$SHA"; echo "{\"7\":\"$SHA\"}" > "$D/heads.json"; upub PR_NUMBER=7; [[ $V == unapproved && $VP == 7 ]]; }
+case_hint_moved()   { preset; files .github/workflows/ci-gate.yml; plist; echo "{\"7\":\"$MOVED\"}" > "$D/heads.json"; upub PR_NUMBER=7; [[ $V == ok && $VP == '' ]]; }
+case_hint_bad()     { preset; files README.adoc; plist; upub PR_NUMBER='7; rm'; [[ $V == error ]]; }
+case_hint_with_set() { preset; files .github/workflows/ci-gate.yml; echo "{\"7\":\"$SHA\"}" > "$D/heads.json"; pub PR_NUMBERS='' PR_NUMBER=7; [[ $V == unapproved && $VP == 7 && ! -e $D/pulls.calls ]]; }
 CASES=(case_list_fork_fails case_list_fork_only case_list_clean case_list_other_head case_list_empty case_list_fail case_list_malformed
-       case_list_garbage case_list_badnumber case_list_failure_over_success case_list_pages case_sweep_list_unused case_sweep_empty_no_list \
+       case_list_garbage case_list_badnumber case_list_pages case_sweep_list_unused case_sweep_empty_no_list
+       case_hint_added case_hint_dedup case_hint_moved case_hint_bad case_hint_with_set
        case_silence case_firing case_approved case_one_of_two case_no_pr case_bad_number case_bad_sha case_bad_repo
-       case_no_guard case_guard_error case_standing case_other_ctx case_status_fail case_post_fail case_clip
-       case_moved case_moved_one case_head_fail case_head_fail_keeps)
-for c in "${CASES[@]}"; do "$c" && ok "$c" || bad "$c (rc=$PRC posts=$NP last='$LASTP')"; done
-chk "the publisher writes only commit statuses (no label, no other write)" \
-  "$(grep -oE -- '-X (POST|PUT|PATCH|DELETE) "[^"]*' "$STATUS" | sort -u)" '-X POST "repos/$REPO/statuses/$HEAD_SHA'
+       case_no_guard case_no_profile case_no_lib case_no_result case_guard_error case_profile_wf
+       case_moved case_moved_one case_head_fail case_head_fail_keeps case_forged_stdout case_inconsistent)
+for c in "${CASES[@]}"; do "$c" && ok "$c" || bad "$c (rc=$PRC verdict=$V prs='$VP' paths='$VPATHS' posts=$NP)"; done
+chk "the script writes no status at all: no POST, no publisher, no context" "$(grep -cE -- '-X (POST|PUT|PATCH|DELETE)|statuses|post_status|gh api -X' "$STATUS")" 0
+chk "no CI/gate-tamper-guard context exists in the script's code" "$(grep -vE '^[[:space:]]*#' "$STATUS" | grep -c 'CI/gate-tamper-guard')" 0
 
-echo "== mutants: each guard in the publisher is killed by a case =="
-# <case> <description> <python expression old>|||<new>: the mutant must make the case fail.
+echo "== mutants: each guard in the status script is killed by a case =="
+# <case> <description> <old>|||<new>: the mutant must make the case fail.
 mutant() {
   local c=$1 what=$2 old=$3 new=$4 m="$WORK/mutant.sh"
   python3 -c 'import sys; s=open(sys.argv[1]).read(); assert s.count(sys.argv[2])>=1, "anchor missing"; open(sys.argv[4],"w").write(s.replace(sys.argv[2],sys.argv[3],1))' \
-    "$STATUS" "$old" "$new" "$m" || { bad "mutant '$what': anchor not found (the publisher changed; update the mutant)"; return; }
+    "$STATUS" "$old" "$new" "$m" || { bad "mutant '$what': anchor not found (the script changed; update the mutant)"; return; }
   SUT=$m; if "$c" > /dev/null 2>&1; then bad "mutant survived: $what ($c still passes)"; else ok "mutant killed: $what (by $c)"; fi; SUT=$STATUS
 }
-mutant case_firing      'a guard failure does not fail the status'       'state=failure; failed+=("#$n")'        'failed+=("#$n")'
-mutant case_guard_error 'a guard error is ignored'                         'if ((rc != 0)); then'                   'if ((rc > 1)); then'
-mutant case_one_of_two  'only the first pull request is judged'            'for n in "${prs[@]}"; do'$'\n''  out='   'for n in "${prs[@]:0:1}"; do'$'\n''  out='
-mutant case_bad_number  'a malformed pull request number is accepted'      'fail "pull request number'              'true "pull request number'
-mutant case_bad_sha     'the head SHA is not checked'                      '|| fail '"'"'HEAD_SHA is not a 40-hex commit'"'" '|| true '"'"'HEAD_SHA is not a 40-hex commit'"'"
-mutant case_bad_repo    'the repository coordinate is not checked'         '|| fail '"'"'REPO is not'                   '|| true '"'"'REPO is not'
-mutant case_no_guard    'a missing guard script is not refused'            '|| fail '"'"'the guard script is missing'   '|| true '"'"'the guard script is missing'
-mutant case_no_pr       'no pull request still publishes'                  'if [[ -z $listfail ]] && ((${#prs[@]} == 0)); then'  'if [[ -z $listfail ]] && ((${#prs[@]} < 0)); then'
-mutant case_standing    'a standing status is written again'               'if [[ $same == same ]]; then'           'if [[ $same == never ]]; then'
-mutant case_other_ctx   'another context counts as standing'               '.context == $c and'                     'true and'
-mutant case_post_fail   'a failed POST counts as published'                '|| fail "could not publish the'         '|| true "could not publish the'
-mutant case_clip        'the description is not clipped'                   'if length > 140 then'                   'if length > 99999 then'
-mutant case_moved      'a moved head is still published'              '&& $now != "$HEAD_SHA" ]]; then'   '&& $now == never ]]; then'
-mutant case_head_fail  'a failed head read counts as the same head'   '|| now='"''"   '|| now=$HEAD_SHA'
-mutant case_moved_one  'a moved pull request is still counted'         '    continue'$'\n''  fi'   '    :'$'\n''  fi'
-mutant case_head_fail_keeps 'a failed head read hides the guard reason' '((rc != 0)) || out='   'out='
+mutant case_firing      'an unapproved verdict is not recorded'         '    1:unapproved)'                             '    1:never)'
+mutant case_guard_error 'a guard error is ignored'                       '    *) bad+=("$n") ;;'                         '    *) : ;;'
+mutant case_one_of_two  'only the first pull request is judged'          'for n in "${prs[@]}"; do'$'\n''  g='         'for n in "${prs[@]:0:1}"; do'$'\n''  g='
+mutant case_bad_number  'a malformed pull request number is accepted'    "[[ \$n =~ ^[1-9][0-9]{0,9}\$ ]] || error"   'true || error'
+mutant case_bad_sha     'the head SHA is not checked'                    '|| error '"'"'HEAD_SHA is not a 40-hex commit'"'"   '|| true '"'"'HEAD_SHA is not a 40-hex commit'"'"
+mutant case_bad_repo    'the repository coordinate is not checked'       '|| error '"'"'REPO is not'                       '|| true '"'"'REPO is not'
+mutant case_no_guard    'a missing guard script is not refused'          "|| error 'the guard script is missing"         "|| true 'the guard script is missing"
+mutant case_no_profile  'a missing profile is not refused'               "[[ -s \$PROFILE ]] || error"                  "true || error"
+mutant case_no_lib      'an unreadable REST layer is not refused'        "|| error 'the REST layer is unreadable'"      '|| true'
+mutant case_no_pr       'no pull request still lists'                    'if ((${#prs[@]} == 0)); then'                  'if ((${#prs[@]} < 0)); then'
+mutant case_moved       'a moved head is still judged'                   '&& $now != "$HEAD_SHA" ]]; then'              '&& $now == never ]]; then'
+mutant case_head_fail   'a failed head read counts as the same head'     "now=''"$'\n''  if api_request'                 'now=$HEAD_SHA'$'\n''  if api_request'
+mutant case_moved_one   'a moved pull request is still counted'          '    continue'$'\n''  fi'$'\n''  judged+=("$n")' '    :'$'\n''  fi'$'\n''  judged+=("$n")'
+mutant case_head_fail_keeps 'an unreadable head hides an unapproved verdict' '|| [[ $rc:$v == 1:unapproved ]]'          '|| false'
 mutant case_list_fork_fails 'the workflow_run mode does not list (a fork PR goes unjudged)' 'if [[ -z ${PR_NUMBERS+x} ]]; then' 'if false; then'
-mutant case_sweep_empty_no_list 'an empty PR_NUMBERS lists instead of meaning nothing to judge' 'if [[ -z ${PR_NUMBERS+x} ]]; then' 'if [[ -z ${PR_NUMBERS:-} ]]; then'
-mutant case_list_pages     'the listing reads only the first page'          'gh api --paginate "repos/$REPO/pulls?state=open'   'gh api "repos/$REPO/pulls?state=open'
-mutant case_list_fork_fails 'the listing is not narrowed to the head SHA'    'select(.sha == $h)'                                  'select(.sha != "")'
-mutant case_list_fail      'a failed listing is not a failure'              "    listfail='could not list the open pull requests'"    '    prs=()'
-mutant case_list_malformed 'a malformed listing entry is accepted'          'if all(.[]; type == "object"'                        'if true or all(.[]; type == "object"'
-mutant case_list_garbage   'a non-array listing is accepted'                '2> /dev/null) \'$'\n''    && picked='                    '2> /dev/null) || true \'$'\n''    && picked='
-mutant case_list_badnumber 'a malformed listed number is refused, not failed' "[[ -n \${PR_NUMBERS+x} ]] || { listfail='the pull request listing held a malformed number'; break; }" 'true'
-mutant case_list_failure_over_success 'a listing failure stays success'     '  state=failure; prs=(); first=$listfail'              '  prs=(); first=$listfail'
+mutant case_sweep_empty_no_list 'an empty PR_NUMBERS lists instead of meaning none' 'if [[ -z ${PR_NUMBERS+x} ]]; then' 'if [[ -z ${PR_NUMBERS:-} ]]; then'
+mutant case_list_fork_fails 'the listing is not narrowed to the head SHA' 'select(.head.sha == $h)'                       'select(.head.sha != "")'
+mutant case_list_fail      'a failed listing is not an error'            "    error 'could not list the open pull requests'" '    prs=()'
+mutant case_list_malformed 'a malformed listing entry is accepted'       'if all(.[]; type == "object"'                 'if true or all(.[]; type == "object"'
+mutant case_hint_added     'the hint is ignored'                          '[[ -z ${PR_NUMBER:-} ]] || prs+=("$PR_NUMBER")' ':'
+mutant case_hint_with_set  'the hint is ignored when the list is given'   '[[ -z ${PR_NUMBER:-} ]] || prs+=("$PR_NUMBER")' ':'
+mutant case_inconsistent   'exit 0 with an unapproved result is a pass'   '    0:ok | 0:approved) ;;'                     '    0:*) ;;'
+mutant case_firing         'the paths are dropped'                        'write_result unapproved "${unapproved[*]}" "${paths[@]}"' 'write_result unapproved "${unapproved[*]}"'
 
-echo "== static guards: no pull_request_target anywhere; the gate runs the guard from the default branch =="
+echo "== static guards: no pull_request_target; the guard is part of CI/gate and no context of its own =="
 code() { grep -vE '^[[:space:]]*#' "$1"; }
 for f in "$ROOT"/.github/workflows/*.yml "$ROOT"/templates/*.yml; do
   code "$f" | grep -q 'pull_request_target' && bad "$(basename "$f") still uses pull_request_target"
@@ -274,18 +342,21 @@ done
 for s in ci-gate-tamper-guard.sh ci-gate-tamper-status.sh; do
   grep -qE "^          fetch scripts/$s$" "$GATE_WF" && ok "the gate fetches $s from the suite at its own commit" || bad "the gate does not fetch $s"
 done
-tstep=$(awk '/- name: Publish the gate tamper guard status/{p=1} p&&/- name: Publish a failure status/{exit} p' "$GATE_WF")
-grep -qE "if: \\$\\{\\{ !cancelled\\(\\) && github\\.event_name == 'workflow_run' && github\\.event\\.action == 'completed' \\}\\}" <<< "$tstep" \
-  && ok "the gate's tamper step runs only on workflow_run completed (never on the pull_request job)" || bad "the tamper step's condition is wrong"
-! grep -vE '^[[:space:]]*#' <<< "$tstep" | grep -qE 'PR_NUMBERS|pull_requests' \
-  && ok "the tamper step sets no PR_NUMBERS and reads no workflow_run.pull_requests (the publisher lists all open pull requests)" \
-  || bad "the tamper step still takes its pull requests from the workflow_run payload (fork pull requests would go unjudged)"
-! grep -vE '^[[:space:]]*#' <<< "$tstep" | sed -n '/run: |/,$p' | grep -q '\${{' && ok "the tamper step has no \${{ }} inside its run: script" || bad "the tamper step interpolates into run:"
-grep -q 'ci-gate-tamper-status.sh' "$SWEEP" && ok "the sweep runs the tamper status for pull request heads" || bad "the sweep does not run the tamper status"
-for f in "$STATUS" "$GATE_WF" "$ROOT/templates/ci-gate-caller.yml" "$ROOT/.github/workflows/ci-gate-caller.yml"; do
-  grep -q 'AGENTS MUST NEVER APPLY TH\(E\|AT\) \(APPROVAL \)\?LABEL' "$f" && ok "$(basename "$f") says agents must never apply the label" || bad "$(basename "$f") lacks the agents-never-apply note"
+! grep -q 'Publish the gate tamper guard status' "$GATE_WF" && ok "the gate has no separate tamper-guard step any more" || bad "the gate still has a separate tamper-guard step"
+for f in "$ROOT"/scripts/*.sh "$ROOT"/.github/workflows/ci-gate*.yml "$ROOT"/templates/ci-gate-caller.yml; do
+  [[ $(basename "$f") == ci-gate-tamper-guard.sh ]] && continue
+  code "$f" | grep -q 'CI/gate-tamper-guard' && bad "$(basename "$f") still names the CI/gate-tamper-guard context"
 done
-code "$STATUS" | grep -qE 'actions/checkout|github\.actor|sender\.login' && bad "the publisher checks out code or trusts an actor field" || ok "the publisher checks out nothing and trusts no actor field"
+ok "no script, workflow or template (outside comments) names a CI/gate-tamper-guard context"
+pub_code=$(code "$ROOT/scripts/ci-gate-publish.sh")
+grep -q 'ci-gate-tamper-status.sh' <<< "$pub_code" && ok "the publisher runs the tamper status script and folds its verdict in" || bad "the publisher does not run the tamper status script"
+grep -qE 'curl' <<< "$pub_code" && bad "the publisher has a raw curl" || ok "the publisher has no raw curl (REST layer only)"
+grep -q 'PR_NUMBER' "$GATE_WF" && grep -qE '^      PR_NUMBER: \$\{\{ github.event.pull_request.number \}\}$' "$GATE_WF" && ok "the gate hands the pull_request job's own pull request number to the publisher (env, never inline)" || bad "the gate does not pass PR_NUMBER"
+grep -q 'ci-gate-tamper-status.sh\|PR_NUMBERS' "$SWEEP" && ok "the sweep hands the guard each head's pull requests" || bad "the sweep does not hand over the pull requests"
+for f in "$STATUS" "$GATE_WF" "$ROOT/docs/CI-GATE.adoc" "$ROOT/scripts/ci-gate-publish.sh"; do
+  grep -q 'AGENTS MUST NEVER APPLY TH\(E\|AT\) \(APPROVAL \)\?LABEL\|[Aa]gents must never apply it\|AGENTS NEVER APPLY' "$f" && ok "$(basename "$f") says agents must never apply the label" || bad "$(basename "$f") lacks the agents-never-apply note"
+done
+code "$STATUS" | grep -qE 'actions/checkout|github\.actor|sender\.login' && bad "the script checks out code or trusts an actor field" || ok "the script checks out nothing and trusts no actor field"
 
 echo "== the approval label name: one default, said the same everywhere =="
 chk "the default is defined exactly once, in the script" "$(grep -c 'APPROVAL_LABEL:-' "$GUARD")" 1
