@@ -30,6 +30,7 @@ on:
   workflow_call:
     inputs:
       runs-on:
+        description: Ubuntu-compatible runner with sudo apt-get and rustup on PATH or available from apt
         type: string
         required: false
         default: ubuntu-24.04
@@ -310,6 +311,19 @@ jobs:
           EXPECTED: ${{ steps.suite.outputs.sha }}
           EXPECTED_REPOSITORY: ${{ steps.suite.outputs.repository }}
         run: bash .cicd-suite/scripts/verify-suite-checkout.sh
+      - name: Install opam and Creusot's system dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          if ! command -v rustup >/dev/null; then
+            sudo apt-get install -y --no-install-recommends --no-remove rustup
+          fi
+          # Creusot v0.14.0's ./INSTALL resolves Why3 IDE through opam; opam
+          # cannot install these apt dependencies noninteractively. Without
+          # them, switch creation exits before any proof is attempted.
+          sudo apt-get install -y --no-install-recommends \
+            opam libzmq3-dev libgmp-dev pkg-config autoconf \
+            libcairo2-dev libgtk-3-dev libgtksourceview-3.0-dev
       - name: Install the nightly Creusot ${{ inputs.creusot_version }} is built against
         env:
           CREUSOT_NIGHTLY: ${{ inputs.rust_nightly }}
@@ -317,16 +331,6 @@ jobs:
           rustup toolchain install --profile minimal --no-self-update \
             --component rustfmt --component rustc-dev --component llvm-tools -- "$CREUSOT_NIGHTLY"
           rustup default -- "$CREUSOT_NIGHTLY"
-      - name: Install opam and Creusot's system dependencies
-        run: |
-          set -euo pipefail
-          sudo apt-get update
-          # Creusot v0.14.0's ./INSTALL resolves Why3 IDE through opam; opam
-          # cannot install these apt dependencies noninteractively. Without
-          # them, switch creation exits before any proof is attempted.
-          sudo apt-get install -y --no-install-recommends \
-            opam libzmq3-dev libgmp-dev pkg-config autoconf \
-            libcairo2-dev libgtk-3-dev libgtksourceview-3.0-dev
       - name: Cache the Creusot opam switch, provers and cargo-creusot
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
