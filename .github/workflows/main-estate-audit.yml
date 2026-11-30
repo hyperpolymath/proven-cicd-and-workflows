@@ -151,7 +151,7 @@ jobs:
           k9-paths-ignore: ${{ inputs.manifest-k9-paths-ignore }}
       - name: Recipes Set Validation Gate
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        uses: hyperpolymath/proven-cicd-and-workflows/actions/recipes-set-check@fdc8793d26b0c2ed468dd18eae8eba6c06ecb44e # this PR (#140): just install pinned
+        uses: hyperpolymath/proven-cicd-and-workflows/actions/recipes-set-check@040c1e9c145d629ab44c88cc464736360e7b1124 # merged recipes installer (#140)
 
   languages:
     name: languages

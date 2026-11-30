@@ -30,6 +30,7 @@ on:
   workflow_call:
     inputs:
       runs-on:
+        description: Ubuntu-compatible runner with sudo apt-get and rustup on PATH or available from apt
         type: string
         required: false
         default: ubuntu-24.04
@@ -310,21 +311,31 @@ jobs:
           EXPECTED: ${{ steps.suite.outputs.sha }}
           EXPECTED_REPOSITORY: ${{ steps.suite.outputs.repository }}
         run: bash .cicd-suite/scripts/verify-suite-checkout.sh
-      - name: Install the nightly Creusot ${{ inputs.creusot_version }} is built against
-        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master 2026-08-04 (v1)
-        with:
-          toolchain: ${{ inputs.rust_nightly }}
-          components: rustfmt, rustc-dev, llvm-tools
       - name: Install opam and Creusot's system dependencies
         run: |
           set -euo pipefail
           sudo apt-get update
+          if ! command -v rustup >/dev/null; then
+            # Use the distro's authenticated package and its proxies for this
+            # job without replacing a custom runner's system cargo or rustc.
+            rustup_dir=$(mktemp -d "$RUNNER_TEMP/creusot-rustup.XXXXXXXX")
+            (cd "$rustup_dir" && apt-get download rustup && dpkg-deb -x ./*.deb .)
+            "$rustup_dir/usr/bin/rustup" --version
+            echo "$rustup_dir/usr/bin" >> "$GITHUB_PATH"
+          fi
           # Creusot v0.14.0's ./INSTALL resolves Why3 IDE through opam; opam
           # cannot install these apt dependencies noninteractively. Without
           # them, switch creation exits before any proof is attempted.
           sudo apt-get install -y --no-install-recommends \
             opam libzmq3-dev libgmp-dev pkg-config autoconf \
             libcairo2-dev libgtk-3-dev libgtksourceview-3.0-dev
+      - name: Install the nightly Creusot ${{ inputs.creusot_version }} is built against
+        env:
+          CREUSOT_NIGHTLY: ${{ inputs.rust_nightly }}
+        run: |
+          rustup toolchain install --profile minimal --no-self-update \
+            --component rustfmt --component rustc-dev --component llvm-tools -- "$CREUSOT_NIGHTLY"
+          rustup default -- "$CREUSOT_NIGHTLY"
       - name: Cache the Creusot opam switch, provers and cargo-creusot
         id: cache
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

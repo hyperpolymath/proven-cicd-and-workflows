@@ -148,7 +148,8 @@
     shell-contract: {
       name: "Composite shell contract",
       runs-on: "ubuntu-latest",
-      timeout-minutes: 5,
+      # The sequential mutation controls exceed five minutes on hosted runners.
+      timeout-minutes: 15,
       steps: [
         {
           uses: "actions/checkout@v7.0.1",
