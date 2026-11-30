@@ -6,7 +6,7 @@
 # Layer 3's side of the layer-2 contract (docs/design/LAYER2-CONTRACT.adoc, W49 S11): run
 # `KIT_DIR/kit/run CATEGORY --lang LANG --root ROOT --report REPORT` and refuse every pass nobody counted.
 # Exit: 0 performed and passed with a valid report (executed > 0, failed = 0); 1 failed, or exit and report
-# contradict, or a pass without a valid report; 2 no check was performed (kit exit 2, not_performed, or the
+# contradict, or a pass without a valid report; 2 not every check was performed (kit exit 2: none ran, or the run stopped early; or the 
 # kit could not be started). The caller treats 2 as a failure of the category, never as N/A.
 set -uo pipefail
 [[ $# -eq 5 ]] || { echo 'usage: proven-kit-run.sh KIT_DIR CATEGORY LANG ROOT REPORT' >&2; exit 2; }
@@ -17,13 +17,13 @@ command -v jq >/dev/null || { echo '::error::proven-kit: jq is required' >&2; ex
 runner=$kit/kit/run
 [[ -d $root ]] || { echo "::error::proven-kit: root $root does not exist" >&2; exit 2; }
 [[ -f $runner && -x $runner ]] || { echo "::error::proven-kit: $runner is missing or not executable; no check performed" >&2; exit 2; }
-rm -f -- "$report"   # a stale report must never be mistaken for this run's evidence
+rm -f -- "$report" || { echo "::error::proven-kit: cannot remove the stale report at $report" >&2; exit 2; }   # a stale report must never be mistaken for this run's evidence
 mkdir -p "$(dirname -- "$report")" || { echo "::error::proven-kit: cannot create the report directory" >&2; exit 2; }
 rc=0
 "$runner" "$cat" --lang "$lang" --root "$root" --report "$report" || rc=$?
 echo "proven-kit: $cat/$lang kit exit $rc"
 case $rc in 0|1|2) ;; *) echo "::error::proven-kit: $cat/$lang kit exit $rc is not 0, 1 or 2; no check performed" >&2; exit 2 ;; esac
-if [[ $rc == 2 ]]; then echo "::error::proven-kit: $cat/$lang: the kit performed no check (exit 2)" >&2; exit 2; fi
+if [[ $rc == 2 ]]; then echo "::error::proven-kit: $cat/$lang: the kit exited 2 (no check performed, or the run stopped before all checks ran)" >&2; exit 2; fi
 # The report is required for BOTH 0 and 1: a failure without a counted report is also unexplained.
 [[ -s $report ]] || { echo "::error::proven-kit: $cat/$lang exit $rc but no report at $report" >&2; exit 1; }
 valid=$(jq -r --arg cat "$cat" --arg lang "$lang" '

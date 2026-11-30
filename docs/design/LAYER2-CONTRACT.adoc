@@ -23,7 +23,7 @@ kit/run <category> --lang <lang> --root <dir> --report <path>
 |Exit |Meaning
 |0 |The category was *performed and passed*, and `<path>` holds a valid report with `executed > 0` and `failed = 0`.
 |1 |The category was performed and *failed* (`failed > 0`, or a check did not hold).
-|2 |*No check was performed*: unsupported category or language, missing tool, missing input, vacuous run. "Not performed" is never a pass, never a skip, never an N/A.
+|2 |*Not every check was performed*: no check was performed (unsupported category or language, missing tool, missing input, vacuous run), or the run stopped before all its checks ran (one check could not run after another had). Either way exit 2 is never a pass, never a skip, never an N/A, and the consumer fails the category on it; a partial run is not reported as a partial pass.
 |===
 
 Any other status is treated as 2. A kit that prints `SKIPPED` and exits 0 violates this contract (PTB's `scripts/ci-build.sh` does today; see below).
@@ -64,7 +64,7 @@ PTB's report may carry more members (for example its execution-truth fields); la
 
 * 0: kit exit 0 *and* the report passes section 3 (executed > 0, failed = 0, names and types as above). A kit that exits 0 with a missing, v1, malformed, mismatched or zero-executed report is a *failure*, exit 1 (a pass nobody counted is not a pass).
 * 1: kit exit 1 with a valid failing report, or any contradiction between exit status and report.
-* 2: the kit says no check was performed (exit 2, or `not_performed: true`), or could not be started. The verdict treats 2 as a *failure* of the category; N/A and waivers remain the repository's own, written, expiring declarations in `.proven.toml`, never something a kit can grant.
+* 2: the kit exited 2 (no check performed, or the run stopped before all its checks ran), or could not be started. A kit that exits 0 or 1 while its report says `not_performed: true` is a contradiction and returns 1, not 2. The verdict treats 2 as a *failure* of the category; N/A and waivers remain the repository's own, written, expiring declarations in `.proven.toml`, never something a kit can grant.
 
 == 5. Pinning
 

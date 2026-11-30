@@ -20,7 +20,7 @@ expect() { if [[ $RC == "$2" && ( -z ${3:-} || $OUT == *"$3"* ) ]]; then ok "$1"
 
 kit "printf '%s' '$(report 5 5 0)' > \"\$report\"; exit 0"; run; expect 'exit 0 with a valid counted report passes' 0 "passed (5 executed)"
 kit "printf '%s' '$(report 5 3 2)' > \"\$report\"; exit 1"; run; expect 'exit 1 with a failing report fails' 1 "failed (2 of 5)"
-kit "exit 2"; run; expect 'exit 2 means no check performed (distinct from failure)' 2 "performed no check"
+kit "exit 2"; run; expect 'exit 2 means no check performed (distinct from failure)' 2 "kit exited 2"
 kit "printf '%s' '$(report 0 0 0 proven/test-report/v2 regression rust true)' > \"\$report\"; exit 2"; run; expect 'exit 2 with not_performed report is still 2' 2
 kit "exit 0"; run; expect 'exit 0 without any report is a failure (a pass nobody counted)' 1 "no report"
 kit "printf '%s' '$(report 0 0 0)' > \"\$report\"; exit 0"; run; expect 'exit 0 with executed 0 is a failure (ER-A8)' 1 "executed is 0"
@@ -28,13 +28,17 @@ kit "printf '%s' '$(report 5 5 0 proven/test-report/v1)' > \"\$report\"; exit 0"
 # category 18 has the wire id `coupling` (not `drift`): the consumer passes the id through verbatim
 runc() { OUT=$(bash "$V" "$work/kit" "$1" rust "$work/repo" "$work/out/report.json" 2>&1); RC=$?; }
 kit "[[ \$cat == coupling ]] || exit 2; printf '%s' '$(report 3 3 0 proven/test-report/v2 coupling)' > \"\$report\"; exit 0"; runc coupling; expect 'the category id coupling reaches the kit verbatim and passes' 0 "passed (3 executed)"
-kit "[[ \$cat == coupling ]] || exit 2; exit 0"; runc drift; expect 'the retired id drift is an unknown category: exit 2, never a pass' 2 "performed no check"
+kit "[[ \$cat == coupling ]] || exit 2; exit 0"; runc drift; expect 'the retired id drift is an unknown category: exit 2, never a pass' 2 "kit exited 2"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v2 unit)' > \"\$report\"; exit 0"; run; expect 'a report for another category is refused' 1 "category is"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v2 regression python)' > \"\$report\"; exit 0"; run; expect 'a report for another language is refused' 1 "lang is"
 kit "printf '%s' '$(report 5 3 1)' > \"\$report\"; exit 0"; run; expect 'executed != passed + failed is refused' 1 "not passed + failed"
 kit "printf '%s' '$(report 5 4 1)' > \"\$report\"; exit 0"; run; expect 'exit 0 but the report counts a failure: contradiction' 1 "counts 1 failed"
 kit "printf '%s' '$(report 5 5 0)' > \"\$report\"; exit 1"; run; expect 'exit 1 but the report counts no failure: contradiction' 1 "counts no failure"
 kit "printf '%s' '$(report 5 5 0 proven/test-report/v2 regression rust true)' > \"\$report\"; exit 0"; run; expect 'not_performed true with exit 0 is refused' 1 "not_performed is true"
+# a stale report that cannot be removed stops the run before the kit starts (never accepted as this run's evidence)
+mkdir -p "$work/out2/report.json/keep"; echo stale > "$work/out2/report.json/keep/x"; kit "touch \"$work/ran\"; exit 0"; rm -f "$work/ran"
+OUT=$(bash "$V" "$work/kit" regression rust "$work/repo" "$work/out2/report.json" 2>&1); RC=$?; expect 'a stale report that cannot be removed: exit 2, the kit never ran' 2 "cannot remove the stale report"
+[[ ! -e $work/ran ]] && ok 'the kit was not started after the failed removal' || no 'the kit ran after the failed removal'
 kit "printf '{\"schema\":\"proven/test-report/v2\"' > \"\$report\"; exit 0"; run; expect 'a malformed report is refused' 1 "not valid JSON"
 kit "printf '%s' '[1,2]' > \"\$report\"; exit 0"; run; expect 'a report that is not an object is refused' 1 "not a JSON object"
 kit "printf '%s' '{\"schema\":\"proven/test-report/v2\",\"category\":\"regression\",\"lang\":\"rust\",\"executed\":\"5\",\"passed\":5,\"failed\":0,\"skipped\":0,\"not_performed\":false}' > \"\$report\"; exit 0"; run; expect 'a string count is refused' 1 "non-negative integers"
