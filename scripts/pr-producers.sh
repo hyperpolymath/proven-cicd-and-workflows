@@ -52,15 +52,20 @@ if [[ -n $repo ]]; then
   # shellcheck source=scripts/ci-gate-api.sh
   source "$ROOT/scripts/ci-gate-api.sh"
   dir=$WORK/wf; mkdir -p "$dir"
+  # GitHub answers 404 for a private repository the token cannot see as well as for a missing path: prove
+  # the repository and the revision are readable BEFORE a 404 on the directory may mean "no workflows".
+  api_request GET "repos/$repo/commits/$ref" || { echo "pr-producers: $repo at $ref is not readable (HTTP ${API_CODE:-?}); no map written" >&2; exit 3; }
   rc=0; api_request GET "repos/$repo/contents/.github/workflows?ref=$ref" || rc=$?
   if ((rc != 0)); then
-    # No workflow directory at all is an answer (nothing produces anything); anything else is unreadable.
+    # With a readable revision, no workflow directory is an answer (nothing produces anything).
     if [[ ${API_CODE:-} == 404 ]]; then echo '[]' > "$WORK/list.json"; else echo "pr-producers: cannot list workflows at $ref (rc $rc)" >&2; exit 3; fi
   else cp "$API_BODY" "$WORK/list.json"; fi
   while IFS= read -r p; do
-    [[ $p =~ ^\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml$ ]] || continue
-    api_request GET "repos/$repo/contents/$p?ref=$ref" || { echo "pr-producers: cannot read $p" >&2; exit 3; }
-    jq -r '.content' "$API_BODY" | base64 -d > "$dir/$(basename "$p")" || { echo "pr-producers: $p is not base64" >&2; exit 3; }
+    # Any direct child with a workflow extension; the name is URL-encoded in the request path.
+    [[ $p =~ ^\.github/workflows/[^/]+\.ya?ml$ ]] || continue
+    enc=$(jq -rn --arg v "${p##*/}" '$v|@uri')
+    api_request GET "repos/$repo/contents/.github/workflows/$enc?ref=$ref" || { echo "pr-producers: cannot read $p" >&2; exit 3; }
+    jq -r '.content' "$API_BODY" | base64 -d > "$dir/${p##*/}" || { echo "pr-producers: $p is not base64" >&2; exit 3; }
   done < <(jq -r '.[] | select(.type == "file") | .path' "$WORK/list.json")
 fi
 
@@ -94,29 +99,40 @@ jq -n --slurpfile idx "$WORK/index.json" '
   def expr_to_re: gsub("\\$\\{\\{[^}]*\\}\\}"; "@@W@@") | gsub("(?<c>[.\\[\\]()*+?{}|^$\\\\])"; "\\" + .c) | gsub("@@W@@"; ".*");
   $idx[0] as $i
   | [ $i[] | select(.uses != null) as $c
-      | if ($c.uses | test("^\\./\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$")) then
+      | if ($c.uses | test("^\\./\\.github/workflows/[^/]+\\.ya?ml$")) then
           ($c.uses | ltrimstr("./")) as $callee
           | ( [ $i[] | select(.workflow == $callee) ] ) as $cj
-          | if ($cj | length) == 0 then {kind: "reusable", re: ("^" + ($c.name | tostring | expr_to_re) + " / "), caller: $c}
-            else $cj[] | {kind: "reusable", re: ("^" + (($c.name | tostring | expr_to_re) + " / " + (.name | tostring | expr_to_re)) + "$"), caller: $c} end
-        else {kind: "reusable", re: ("^" + ($c.name | tostring | expr_to_re) + " / "), caller: $c} end ]' > "$WORK/reusable.json"
+          | if ($cj | length) == 0 then {kind: "reusable", re: ("^" + ($c.name | tostring | expr_to_re) + " / "), caller: $c, callee_if: false}
+            else $cj[]
+              # A callee job that itself calls a reusable workflow has no check of its own: its checks carry
+              # one more " / " level, so match it as a prefix. A plain callee job is an exact match.
+              | {kind: "reusable", callee_if: .has_if,
+                 re: ("^" + (($c.name | tostring | expr_to_re) + " / " + (.name | tostring | expr_to_re)) + (if .uses != null then "( / |$)" else "$" end)),
+                 caller: $c} end
+        else {kind: "reusable", re: ("^" + ($c.name | tostring | expr_to_re) + " / "), caller: $c, callee_if: false} end ]' > "$WORK/reusable.json"
 
 out='{}'
 for c in "${contexts[@]}"; do
   hits=$(jq -n -c --arg c "$c" --slurpfile idx "$WORK/index.json" --slurpfile ru "$WORK/reusable.json" '
     [ ($idx[0][] | select(.uses == null and (.workflow_call_only | not)) | select(.re as $r | $c | test($r))
          | {via: "job", workflow, conditional: (.has_if or .path_filtered or (.on_pull_request | not)), on_pull_request}),
-      ($ru[0][] | select(.re as $r | $c | test($r)) | .caller
-         | {via: "reusable", workflow, conditional: (.has_if or .path_filtered or (.on_pull_request | not)), on_pull_request}) ]')
+      ($ru[0][] | select(.re as $r | $c | test($r)) | . as $m | .caller
+         # the callee job'"'"'s own `if:` counts: a skipped callee job is not a check on the pull request
+         | {via: "reusable", workflow, conditional: (.has_if or $m.callee_if or .path_filtered or (.on_pull_request | not)), on_pull_request}) ]')
   # Prefer a producer that runs on pull requests unconditionally.
   best=$(jq -c 'sort_by(.conditional, (.via != "job")) | first // null' <<< "$hits")
   if [[ $best == null ]]; then
-    # Text evidence: the literal context in a workflow file (e.g. a status the workflow posts).
-    tw=''
-    for f in "${files[@]}"; do if grep -qF -e "\"$c\"" -e "'$c'" "$f"; then tw=.github/workflows/$(basename "$f"); break; fi; done
-    if [[ -n $tw ]]; then
-      best=$(jq -c --arg w "$tw" '[.[] | select(.workflow == $w)] | first | {via: "text", workflow: $w, conditional: ((.on_pull_request // false) | not), on_pull_request: (.on_pull_request // false)}' "$WORK/index.json")
-    fi
+    # Text evidence: the context QUOTED in a workflow file (e.g. a status the workflow posts). Every matching
+    # file is compared, and the same selection rule applies: an unconditional pull-request producer wins.
+    twl='[]'
+    for f in "${files[@]}"; do
+      if grep -qF -e "\"$c\"" -e "'$c'" "$f"; then twl=$(jq -c --arg w ".github/workflows/$(basename "$f")" '. + [$w]' <<< "$twl"); fi
+    done
+    best=$(jq -n -c --argjson twl "$twl" --slurpfile idx "$WORK/index.json" '
+      [ $twl[] as $w | [$idx[0][] | select(.workflow == $w)] | select(length > 0)
+        | {via: "text", workflow: $w, on_pull_request: (.[0].on_pull_request),
+           conditional: (any(.[]; .path_filtered) or (.[0].on_pull_request | not))} ]
+      | sort_by(.conditional) | first // null')
   fi
   if [[ $best == null || -z $best ]]; then
     entry='{"exists":false,"conditional":false,"workflow":null,"on_pull_request":false,"via":"none"}'
