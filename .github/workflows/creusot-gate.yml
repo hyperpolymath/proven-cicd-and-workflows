@@ -316,7 +316,12 @@ jobs:
           set -euo pipefail
           sudo apt-get update
           if ! command -v rustup >/dev/null; then
-            sudo apt-get install -y --no-install-recommends --no-remove rustup
+            # Use the distro's authenticated package and its proxies for this
+            # job without replacing a custom runner's system cargo or rustc.
+            rustup_dir=$(mktemp -d "$RUNNER_TEMP/creusot-rustup.XXXXXXXX")
+            (cd "$rustup_dir" && apt-get download rustup && dpkg-deb -x ./*.deb .)
+            "$rustup_dir/usr/bin/rustup" --version
+            echo "$rustup_dir/usr/bin" >> "$GITHUB_PATH"
           fi
           # Creusot v0.14.0's ./INSTALL resolves Why3 IDE through opam; opam
           # cannot install these apt dependencies noninteractively. Without
