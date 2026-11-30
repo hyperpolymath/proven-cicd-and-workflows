@@ -83,11 +83,8 @@ PROFILE="$SUITE/profiles/ci-gate/$REPO.json"
 published=0
 poll_cost=10
 
-# By characters, whatever the locale. A character outside the BMP (an emoji such as a red circle in
-# a job or workflow name) becomes '?': GitHub's statuses API answers HTTP 422 "Description doesn't
-# accept 4-byte Unicode", which would make the gate publish no verdict. It is one character for one,
-# so the 140-character count is unchanged.
-clip() { local text=$1; jq -rn --arg d "$text" '($d | explode | map(if . > 65535 then 63 else . end) | implode) | if length > 140 then .[0:139] + "…" else . end'; }
+# Shaped by the REST layer's status_description (BMP-only, 140 characters), the same text post_status writes.
+clip() { status_description "$1"; }
 
 post() { # <state> <description> — one commit status through the writer; 0 written or skipped
   # GitHub keeps at most 1000 statuses per SHA and context, after which every write fails (die()
