@@ -34,6 +34,12 @@ Done, by Sunday 2026-12-06, is measured, not asserted:
   it became required (canary rule, section 4.3).
 . `proven / verdict` runs on every pilot repository with at least the D-grade categories
   (unit, smoke, build), with N/A and waivers written down.
+. At least one test category runs in `proven.yml` *through* a proven-tests-and-benches primitive
+  at a pinned tag (S11).
+
+Stated plainly: "built on proven-tests-and-benches" is not reachable in full this week. Today the
+dependency runs the other way (1.2) and that repository offers no per-category entry point. This
+week makes the contract real and wires the first category through it; the rest are waves.
 
 == 1. Ground truth (2026-11-30)
 
@@ -124,7 +130,39 @@ can never report. *Confusion source #3: callers that cannot start.*
 
 === 1.2 proven-tests-and-benches (F1)
 
-PTB_PLACEHOLDER
+Main `c9926c5` (2026-11-29). Commands run in a scratch copy, nothing pushed:
+
+* `bash scripts/install-idris2.sh` (Idris2 0.7.0 from source), then `bash scripts/ci-build.sh`:
+  exit 0. C ABI harness 2 ok; 6 packages, 33 modules; `proven-tests` passed 41/41 (2 actually
+  proven, 31 provisionally, 8 unproven), "covered: 40 / 238 category x aspect cells";
+  `proven-tests-suite` 56/56; `proven-spec-suite` 113/113. Two steps printed `SKIPPED` (no proven
+  checkout, no `PROVEN_PIN`) and the script still exited 0: a pass-on-absence inside the repo's
+  own gate.
+* `cargo test` on `integrations/contract/proven-tests/downstream/rust/proven-evidence`: 45 passed.
+* `bash scripts/test/check-bench-regression.test.sh`: 18 passed; the bench gate on its own report: OK.
+* *Defect*: `proven-evidence emit build/report/proven-tests-report.json out.json` → "report is
+  malformed: invalid type: null, expected a string", exit 2. The framework writes report
+  *schema v1* (`Report.idr:230`); the validator requires *v2* (`lib.rs:179`); only a fixture
+  script produces v2. So the framework's own output cannot pass the validator that this
+  repository's `actions/tests-benches-check` expects.
+
+What it is today: an Idris2 testing framework (about 5,260 lines; a test's *warrant* is a
+machine-checked value; coverage is derived, not asserted) usable as a library by Idris2 packages
+only; a `TestCategory` enum and `taxonomy-v2.json` with *17* categories (category 18,
+coupling/drift, is missing) and the 14 aspects; a fixed-workload bench harness and a
+jq bench-regression script; a Rust `proven-evidence` validator; contract fixtures and
+`execution-truth/v1/schema.json`. Property, fuzz, mutation and chaos are placeholders (fixed
+vectors, one hand-written mutant, no generator, shrinker or fault injection); the E2E inner
+pipeline is marked `CannotFailByDesign`. There is no language-agnostic runner and no per-category
+entry point. The kit libraries for regression, drift, reflexive and E2E are in its draft PR #128,
+not on `main` (per this repository's schedule, 27 Nov).
+
+*The dependency runs the other way.* proven-tests-and-benches calls this repository's `proven.yml`
+(pinned `9009d1d`) and holds a stamped copy of the lock gate; nothing here names
+proven-tests-and-benches, and the `.proven.toml` schema is defined here
+(`tools/proven-gate/src/detect.rs`). "proven-cicd built on proven-tests-and-benches" is therefore
+the *target*, not the state. Section 2 defines the contract that makes it true, and 6.1 S11 and 6.5
+carry the work.
 
 === 1.3 cicd-squabbler (main `58d22a2`)
 
@@ -177,25 +215,25 @@ exists in proven-tests-and-benches but no reusable here calls it; *ABSENT*.
 |# |Category (CRG from) |Status here |Where
 |1 |Unit (E+) |ENFORCED |`proven.yml` category `unit`
 |2 |Point-to-point (D+) |ENFORCED (N/A with reason allowed) |`proven.yml` category `p2p`
-|3 |End-to-end (C+) |PTB_E2E |
+|3 |End-to-end (C+) |ABSENT (PTB kit lib in draft PR #128; PTB E2E pipeline is a placeholder) |
 |4 |Build (D+) |ENFORCED (one platform, one toolchain; the list asks all × all) |`proven.yml` category `build`
 |5 |Execution & runtime (D+ if applicable) |ABSENT |
-|6 |Reflexive (C+) |PTB_REF |
+|6 |Reflexive (C+) |ABSENT (PTB kit lib in draft PR #128) |
 |7 |Lifecycle (C+) |ABSENT |
 |8 |Smoke (D+) |ENFORCED (no 30 s bound checked) |`proven.yml` category `smoke`
 |9 |Property-based (B+) |ABSENT as a category |
 |10 |Mutation (C+ body / B+ appendix) |ABSENT |
 |11 |Fuzz (B+) |ABSENT |
-|12 |Contract / invariant (C+) |PTB_CTR (contractile *declarations* validated by a tool-dependent action) |`actions/contractile-validation-check`
-|13 |Regression (C+) |PTB_REG |
+|12 |Contract / invariant (C+) |ABSENT as a test category (only contractile *declarations* are validated, tool-dependent) |`actions/contractile-validation-check`
+|13 |Regression (C+) |ABSENT (PTB kit lib in draft PR #128) |
 |14 |Chaos / resilience (B+ if applicable) |ABSENT |
 |15 |Compatibility (B+ if applicable) |ABSENT |
 |16 |Proof regression (C+ if proofs) |GATE-ELSEWHERE |agda, rocq, lean-axioms, tla, spark, creusot gates
 |17 |Type-safe (C+ if the language carries it) |ABSENT |
-|18 |Coupling / drift-freedom (C+) |PTB_CDF |
+|18 |Coupling / drift-freedom (C+) |ABSENT (PTB kit lib in draft PR #128; not in PTB taxonomy-v2) |
 |===
 
-PTB_CENSUS_LINE
+*Census: 4 of 18 ENFORCED (unit, p2p, build, smoke), 1 of 18 GATE-ELSEWHERE (proof regression), 0 of 18 callable as a PRIMITIVE from proven-tests-and-benches, 13 of 18 ABSENT.* Enforced at CRG D (unit + smoke) is complete; CRG C (adds E2E, reflexive, contract, aspects, baselined benches) is 5 categories short.
 
 Aspects: 0 of 14 have a runner. Benchmarks: one category-agnostic Six Sigma gate exists (baseline =
 mean of the last 10 `main` runs, as the list says); 0 of the 7 benchmark categories is
@@ -224,7 +262,7 @@ from it (section 6.5), versioned and pinned by layer 3.
 |The primitives: per-category, per-language runners and kit scripts that execute a category and
 emit counted evidence (TAP / counts / schema-v2 report). Exit 2 = "no check performed".
 |Not a gate. Does not decide merge. Does not know any repository's profile.
-|Its `kit/` at a signed tag (`kit-v0.1.0` and later).
+|Its `kit/` at a signed tag (`kit-v0.1.0` and later), *once it exists*. Today (1.2) the dependency is inverted and no per-category entry point exists; S11 defines the contract.
 |*3. proven-cicd-and-workflows* (here)
 |The composition: profiles (which categories and gates a repository class requires), reusable
 workflows that call layer-2 primitives at a pin, the verdict jobs, the PR-verdict type
@@ -521,6 +559,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 |S8 |*Pilot rollout*: per pilot repo one draft PR: render `ci-gate.yml` via `ci-gate-caller.sh render`, add or repin `proven.yml` caller, write `.proven.toml` with D-grade categories and N/A reasons, delete the retired guard caller (a file deletion inside the PR, owner reviews). |1-2 h per repo |PR open as draft; `proven / verdict` and `CI/gate` both report on it; steward verdict READY, NEEDS-REVIEW or WAITING-ON-OWNER (not PR-BROKEN from our own change).
 |S9 |*Drift comparator* in squabbler `chains`: compare each caller with the template at its pin and the latest released pin; `squabble drift --json`. |4 h |Detects edited caller, stale pin, leftover guard caller, missing lock entry on fixtures; no writes.
 |S10 |*Category declaration*: extend `.proven.toml` schema with `[taxonomy]` declaring all 18 categories as `enforced`/`na(reason)`/`planned(until)`; advisory census report job. |4 h |Census table per pilot repo generated from manifests; undeclared category → advisory warning (enforcing in wave 2).
+|S11 |*Layer-2 invocation contract* (`docs/design/LAYER2-CONTRACT.adoc` here, mirrored in proven-tests-and-benches): `kit/run <category> --lang <l> --root <dir> --report <path>`, exit 0 pass / 1 fail / 2 not performed, report schema v2 with an executed-count > 0; the umbrella's `category` job calls it at a pinned PTB tag for categories it does not run natively. Wire the first one (regression or E2E, whichever of PTB #128 lands first). |6 h |One category runs in `proven.yml` through the PTB kit at a pin, on proven-cicd and one pilot; exit 2 fails the verdict; PTB's v1-vs-v2 report defect fixed upstream first (6.5).
 |===
 
 === 6.2 Haiku: daily verdict sweep
@@ -554,7 +593,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 . Tue-Wed: S3, S5; S7 once access is granted; owner retires phantoms in the pilot.
 . Wed-Thu: S8 on the 15 pilots (proven-cicd, PTB, squabbler first); S6 canary here.
 . Thu-Fri: S4, S9; H1 on `squabble verdict`.
-. Sat-Sun: S10; review of the week's verdict tables against the done-criteria in section 0.
+. Sat-Sun: S10, S11; review of the week's verdict tables against the done-criteria in section 0.
 
 === 6.5 Beyond this repository (keep on the cross-repo list)
 
@@ -564,8 +603,11 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
   settle `CI/gate` vs A3 `estate-gate` naming.
 * *rsr-template-repo*: cut the template's ~40 workflows to the thin callers; drop the retired
   `ci-gate-tamper-guard-caller.yml` and the `pull_request_target` secret-scanner trigger.
-* *proven-tests-and-benches*: primitives for E2E, reflexive, regression, contract, drift with a
-  stable invocation contract the umbrella can call; exit 2 = not performed.
+* *proven-tests-and-benches*: make the framework write report schema v2 (its own output fails its
+  own validator today); add category 18 to `taxonomy-v2.json`; stop `ci-build.sh` exiting 0 after
+  `SKIPPED` steps; land #128; real property, fuzz and mutation drivers; publish `proven-evidence`
+  as a release binary; implement the S11 entry point for E2E, reflexive, regression, contract and
+  drift; exit 2 = not performed.
 * *cicd-squabbler*: real ROADMAP and ARCHITECTURE; SPARK proof job in CI; `--open-fix-pr` executor
   (draft PRs only) after S9.
 * *GitHub organisation*: the `pull_request_target` default block from 2026-12-02 will start-fail any
