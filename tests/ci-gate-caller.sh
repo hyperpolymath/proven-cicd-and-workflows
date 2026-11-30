@@ -190,6 +190,24 @@ clean; T0=$(tree); run check --suite "$SUITE" --checkout "$C" --repo hyperpolyma
 mk; check; expect "check on an empty checkout" 1 "DRIFT caller-missing"
 clean; rm "$L"; check; expect "no actions.lock: lock checks reported not run" 0 "lock checks not run"
 
+echo "== the suite's own repository (self mode: ci-gate.yml is the reusable, its caller is ci-gate-caller.yml) =="
+SELF=hyperpolymath/proven-cicd-and-workflows
+selfmk() { mk; cp "$ROOT/tests/fixtures/actions-lock/v0.0.2.lock" "$C/.github/workflows/actions.lock"
+  printf 'name: CI gate\njobs:\n  gate:\n    uses: ./.github/workflows/ci-gate.yml\n  gate-pr:\n    uses: ./.github/workflows/ci-gate.yml\n' > "$C/.github/workflows/ci-gate-caller.yml"
+  printf 'name: CI gate reusable\non: workflow_call\n' > "$C/.github/workflows/ci-gate.yml"; }
+selfmk; T0=$(tree); check --repo "$SELF"; expect "suite repo, local caller, no pin, no lock entry: clean" 0 "clean"
+[ "$T0" = "$(tree)" ] && ok "self mode check writes nothing" || bad "self mode check modified the tree"
+selfmk; check --repo "$REPO"; expect "the SAME tree under a consumer repo name still reports the missing pin (self mode is for the suite only)" 1 "DRIFT pin-missing"
+selfmk; rm "$C/.github/workflows/ci-gate-caller.yml"; check --repo "$SELF"; expect "suite repo without its caller" 1 "DRIFT self-caller-missing"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@%s\n' "$SHA_A" > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller self-pinned by SHA (the wrong fix)" 1 "DRIFT self-caller-not-local"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    runs-on: ubuntu-latest\n' > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller that calls nothing" 1 "DRIFT self-caller-not-local"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    uses: ./.github/workflows/ci-gate.yml\n  other:\n    uses: ./.github/workflows/something-else.yml\n' > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller that also calls another reusable" 1 "DRIFT self-caller-not-local"
+selfmk; printf '%s' "$GUARD_BODY" > "$C/.github/workflows/ci-gate-tamper-guard-caller.yml"; check --repo "$SELF"; expect "self mode still flags a leftover guard caller" 1 "DRIFT guard-caller-leftover"
+selfmk; yq -i -I4 '.workflows[".github/workflows/ci-gate-tamper-guard-caller.yml"] = []' "$C/.github/workflows/actions.lock"; check --repo "$SELF"; expect "self mode still flags a retired guard in the lock" 1 "DRIFT lock-extra-entry"
+
 echo "== an unparseable guard-named workflow is an error, never 'clean' =="
 clean_c() { clean; printf 'jobs: [unclosed\n' > "$C/.github/workflows/ci-gate-tamper-guard-bad.yml"; }
 clean_c; T0=$(tree); check; expect "check with a malformed guard-named file" 2 "cannot inspect workflows"

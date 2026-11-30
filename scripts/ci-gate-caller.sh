@@ -45,6 +45,7 @@ set -euo pipefail
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd) || { echo "ci-gate-caller.sh: cannot resolve its own directory" >&2; exit 2; }
 SUITE_REPO=hyperpolymath/proven-cicd-and-workflows
 CALLER_REL=.github/workflows/ci-gate.yml
+SELF_CALLER_REL=.github/workflows/ci-gate-caller.yml   # the suite's own caller of its own reusable
 LOCK_REL=.github/workflows/actions.lock
 KNOWN_LOCK_VERSIONS="v0.0.2 v0.0.3"   # same list as deonboard-workflow.sh
 
@@ -251,7 +252,22 @@ flag() { echo "DRIFT $1: $2"; drift=1; }
 collect guards guard_files
 for g in "${guards[@]}"; do flag guard-caller-leftover "${g#"$checkout"/} still calls the suite's tamper guard"; done
 
-if [[ ! -f $caller ]]; then
+# The suite's OWN repository: .github/workflows/ci-gate.yml is the reusable itself, not a caller, so there is no
+# suite pin and no lock entry to find. Its caller is , and it must call the reusable LOCALLY
+# (a self-pin would be a second pin to drift: see the header of that file).
+self=0; [[ -n $repo && $repo == "$SUITE_REPO" ]] && self=1
+if ((self)); then
+  sc=$checkout/$SELF_CALLER_REL
+  if [[ ! -f $sc ]]; then
+    flag self-caller-missing "$SELF_CALLER_REL does not exist"
+  else
+    uses_all=$(sed -nE "s#^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*['\"]?([^[:space:]'\"#]+).*#\2#p" "$sc") || die "cannot read $sc" 2
+    if [[ -z $uses_all ]]; then flag self-caller-not-local "$SELF_CALLER_REL has no uses: line"
+    elif grep -qvxF "./.github/workflows/ci-gate.yml" <<<"$uses_all"; then
+      flag self-caller-not-local "$SELF_CALLER_REL calls something other than ./.github/workflows/ci-gate.yml: $(grep -vxF "./.github/workflows/ci-gate.yml" <<<"$uses_all" | sort -u | tr '\n' ' ')"
+    fi
+  fi
+elif [[ ! -f $caller ]]; then
   flag caller-missing "$CALLER_REL does not exist"
 else
   pins_txt=$(sed -nE "s#^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*['\"]?$SUITE_REPO/\.github/workflows/ci-gate\.yml@([^[:space:]'\"#]+).*#\2#p" "$caller" | sort -u) || die "cannot read $caller" 2
@@ -281,6 +297,8 @@ fi
 if [[ -f $lock ]]; then
   lock_check_schema
   st=$(lock_state) || die "cannot read lock state" 3
+  # In the suite itself the reusable is not a caller: its lock state is not drift.
+  ((self)) && st=empty
   case $st in
     absent) flag lock-entry-missing "$LOCK_REL has no '$CALLER_REL' entry (gh actions-lock: not-pinned)" ;;
     leaf)   flag lock-entry-not-empty "$LOCK_REL has a leaf record under '$CALLER_REL'; it must be [] (gh actions-lock: Unused lockfile entry)" ;;
