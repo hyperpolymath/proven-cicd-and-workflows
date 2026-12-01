@@ -42,7 +42,7 @@ pub fn classify(v: Option<&T>, today: date::Date) -> (Decl, Option<String>) {
         None => (Decl::Undeclared, Some("undeclared (the standards scope rule: declare every category, or mark it N/A with a reason)".into())),
         Some(T::String(s)) if s == "enforced" => (Decl::Enforced, None),
         Some(T::Table(t)) if t.len() == 1 && t.contains_key("na") => match t.get("na").and_then(T::as_str).map(str::trim) {
-            Some(r) if r.len() >= 8 => (Decl::Na(r.to_string()), None),
+            Some(r) if r.chars().count() >= 8 => (Decl::Na(r.to_string()), None),
             _ => (Decl::Invalid("na needs a reason of at least 8 characters".into()), Some("na without a real reason".into())),
         },
         Some(T::Table(t)) if t.len() == 1 && t.contains_key("planned") => match t.get("planned").and_then(T::as_str).and_then(date::parse) {
@@ -57,6 +57,10 @@ pub fn classify(v: Option<&T>, today: date::Date) -> (Decl, Option<String>) {
 pub fn census_repo(dir: &Path, today: date::Date) -> Result<RepoCensus, String> {
     let text = fs::read_to_string(dir.join(".proven.toml")).map_err(|e| format!("{}: cannot read .proven.toml: {e}", dir.display()))?;
     let m: Table = toml::from_str(&text).map_err(|e| format!("{}: .proven.toml is not valid TOML: {e}", dir.display()))?;
+    // A wrong or missing schema is an invalid manifest (ER-A8): exit 2, never a census (the gate's `detect` rejects it too).
+    if m.get("schema").and_then(T::as_str) != Some("proven/manifest/v1") {
+        return Err(format!("{}: .proven.toml schema must be \"proven/manifest/v1\"", dir.display()));
+    }
     let empty = Table::new();
     let tax = match m.get("taxonomy") {
         None => &empty,
@@ -89,6 +93,12 @@ fn cell(d: &Decl) -> String {
         Decl::Undeclared => "UNDECLARED".into(),
         Decl::Invalid(e) => format!("INVALID: {e}"),
     }
+}
+
+/// A table cell: the declaration text with pipes escaped and line breaks folded to spaces, so a reason can neither
+/// add a column nor split a row. JSON output keeps the original text (json_str).
+fn table_cell(d: &Decl) -> String {
+    cell(d).replace('\r', " ").replace('\n', " ").replace('|', "\\|")
 }
 
 fn json_str(s: &str) -> String {
@@ -164,7 +174,7 @@ pub fn run(args: &[String]) -> i32 {
         println!();
         for (n, cat) in CATEGORIES.iter().enumerate() {
             print!("| {cat} |");
-            for c in &all { print!(" {} |", cell(&c.rows[n].1)); }
+            for c in &all { print!(" {} |", table_cell(&c.rows[n].1)); }
             println!();
         }
         for c in &all {
@@ -220,6 +230,34 @@ mod tests {
         assert!(census_repo(Path::new("/nonexistent-dir-for-census"), TODAY).is_err());
         assert!(census_repo(&repo("schema = [unclosed"), TODAY).is_err());
         assert!(census_repo(&repo("schema = \"proven/manifest/v1\"\ntaxonomy = \"x\"\n"), TODAY).is_err());
+    }
+    #[test] fn na_reason_is_counted_in_characters_not_bytes() {
+        // three characters, nine UTF-8 bytes: too short
+        assert!(matches!(classify(Some(&toml::from_str::<Table>("x = { na = \"理由短\" }").unwrap()["x"]), TODAY).0, Decl::Invalid(_)));
+        // eight characters (24 bytes): long enough, though a byte count could not tell
+        assert!(matches!(classify(Some(&toml::from_str::<Table>("x = { na = \"理由は十分に長い\" }").unwrap()["x"]), TODAY).0, Decl::Na(_)));
+        // exactly eight ASCII characters is the boundary; seven is not enough
+        assert!(matches!(classify(Some(&toml::from_str::<Table>("x = { na = \"12345678\" }").unwrap()["x"]), TODAY).0, Decl::Na(_)));
+        assert!(matches!(classify(Some(&toml::from_str::<Table>("x = { na = \"1234567\" }").unwrap()["x"]), TODAY).0, Decl::Invalid(_)));
+    }
+    #[test] fn table_cells_cannot_add_columns_or_split_rows() {
+        let c = table_cell(&Decl::Na("no parser | no network surface\nsecond line\r".into()));
+        assert!(!c.contains('\n') && !c.contains('\r'), "{c:?}");
+        // every pipe in the cell is escaped
+        let bare = c.replace("\\|", "");
+        assert!(!bare.contains('|'), "{c:?}");
+        assert!(c.contains("no parser \\| no network surface"), "{c:?}");
+        // JSON keeps the original text
+        assert!(json_str("a | b\nc").contains("a | b"));
+    }
+    #[test] fn wrong_or_missing_schema_is_an_error_not_a_census() {
+        let body = |schema: &str| format!("{schema}[taxonomy]\n{}", CATEGORIES.iter().map(|c| format!("{c} = \"enforced\"\n")).collect::<String>());
+        assert!(census_repo(&repo(&body("schema = \"wrong\"\n")), TODAY).is_err(), "wrong schema");
+        assert!(census_repo(&repo(&body("")), TODAY).is_err(), "missing schema");
+        assert!(census_repo(&repo(&body("schema = 1\n")), TODAY).is_err(), "non-string schema");
+        assert!(census_repo(&repo(&body("schema = \"proven/manifest/v1\"\n")), TODAY).is_ok());
+        let wrong = repo(&body("schema = \"wrong\"\n")).to_string_lossy().into_owned();
+        assert_eq!(run(&[wrong, "--strict".into()]), 2, "a wrong schema is exit 2, never a report");
     }
     #[test] fn exit_codes() {
         let d = repo("schema = \"proven/manifest/v1\"\n").to_string_lossy().into_owned();
