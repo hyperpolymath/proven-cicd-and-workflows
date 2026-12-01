@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Offline controls for the differential CI/gate verdict (W49 S6, design 3.8 Option 1). They drive the pure
 # verdict script with hand-built jobs, runs and base evidence; no network. The PUBLISHER is not exercised
-# here: it does not yet collect base evidence (see docs/CI-GATE.adoc, Differential mode). Example-based
+# here: the builder and the publisher chain have their own controls in tests/ci-gate-base-evidence.sh. Example-based
 # regression controls, not formally proven tests.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
