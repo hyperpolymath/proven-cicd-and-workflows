@@ -27,7 +27,8 @@ def entry($forbidden):
   ((exact(["job", "workflow"])) or (exact(["canary", "job", "workflow"]) and (.canary | canary)));
 (length == 1) and
 (.[0] |
-  exact(["checks", "repository", "schema_version"]) and
+  ((keys - ["differential"] | sort) == ["checks", "repository", "schema_version"]) and
+  ((has("differential") | not) or (.differential | type == "boolean")) and
   .schema_version == 2 and
   (.repository | repository) and .repository == $repository and
   (.checks | type == "array" and length > 0 and
