@@ -30,12 +30,13 @@ on:
 permissions:
   statuses: write
   actions: read
+  checks: read
   contents: read
   pull-requests: read
 
 jobs:
   gate:
-    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || github.event.workflow_run.name != 'CI gate')
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1)))
     uses: ./.github/workflows/ci-gate.yml
     with:
       context: "CI / gate"
