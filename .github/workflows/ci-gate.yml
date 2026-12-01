@@ -505,11 +505,13 @@ jobs:
           fetch scripts/validate-ci-gate-profile.sh
           fetch scripts/ci-gate-publish.sh
           fetch scripts/ci-gate-sweep.sh
+          fetch scripts/ci-gate-base-evidence.sh
           fetch scripts/ci-gate-tamper-guard.sh
           fetch scripts/ci-gate-tamper-status.sh
           fetch profiles/ci-gate/validate.jq
           fetch profiles/ci-gate/select-runs.jq
           fetch profiles/ci-gate/join-checks.jq
+          fetch profiles/ci-gate/signature.jq
           mkdir -p "$suite/profiles/ci-gate/${REPO%%/*}"
           fetch "profiles/ci-gate/$REPO.json" \
             || { echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1; }
