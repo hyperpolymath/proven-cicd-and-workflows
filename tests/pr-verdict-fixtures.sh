@@ -87,6 +87,7 @@ jq -e 'all(.[]; . as $f | ($f.expected.introduced // []) as $intro
   | all($intro[]; . as $c
       | ($f.evidence.obs.head[$c]) as $h | ($f.evidence.obs.base_tip[$c]) as $t
       | if $h.state == "Fail" and $t != null and $t.state == "Fail" and $h.signature.strength == "strong" and $t.signature.strength == "strong"
+           and $h.signature.failed_count == ($h.signature.tests | length) and $t.signature.failed_count == ($t.signature.tests | length)
         then ($h.signature.tests - $t.signature.tests | length) > 0 else true end))' "$work/all.json" > /dev/null || fail 'property 3 violated by a fixture'
 ok 'property 3 holds across the corpus: a complete head signature that is a subset of the base signature is never listed as introduced'
 

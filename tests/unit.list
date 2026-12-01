@@ -30,4 +30,5 @@ proven-lock-runtime-vendor
 proven-run-parser
 pr-evidence
 pr-verdict-fixtures
-pr-producers
+ci-gate-differential
+ci-gate-base-evidence

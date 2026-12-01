@@ -186,3 +186,32 @@ caller. It needs Go yq v4; `tests/ci-gate-caller.sh` covers both modes offline.
 . Merge the pull request that adds the gate. The `gate-pr` job posts the status on it, so no ruleset edit is needed. If the pull request also touches gate files, the guard (once on main) will ask for the label.
 . Apply the label `gate-change-approved` (create it once, colour free) to a pull request that touches gate files, after its newest commit, when you have read the change. Not an agent.
 . After the gate version with the guard is on main, confirm on a later pull request that `CI/gate-tamper-guard` is posted on its head. Only then, if wanted, require it in a ruleset (an owner settings change).
+
+== Differential mode (W49 S6, design 3.8 Option 1)
+
+*Status: the verdict logic, the profile flag and the publisher's evidence collection are in (`scripts/ci-gate-base-evidence.sh`, called by `scripts/ci-gate-publish.sh` each round for a `"differential": true` profile only; the failure-signature rule is the one file `profiles/ci-gate/signature.jq`, shared with `scripts/pr-evidence.sh`). No repository sets the flag yet, so no live repository is affected. A profile with `"differential": true` and no evidence behaves exactly as before (absolute: a red required check blocks).* The builder reads, with GET only: the repository, the default-branch tip, the ruleset (strict only if it requires the gate context with `strict_required_status_checks_policy`), up to `BASE_WALK_LIMIT` (30) default-branch commits with their runs, check runs and failure annotations. `red_since` is the completion time of the oldest consecutive failing observation walking back from the tip; if the walk meets no passing or absent commit, or meets a cancelled, skipped or unfinished one, it is null, which the verdict counts as expired (owner ruling 2026-11-30). More than one failing job in one identity (a matrix) is an incomplete signature. Exit codes: 0 written (it may say `unreadable: true`: the gate stays absolute), 3 nothing to do, 2 API unavailable (the publisher writes `pending`, never `failure`), 1 tool error (the publisher proceeds without evidence: absolute). Controls: `tests/ci-gate-base-evidence.sh` (fake gh, builder and builder-to-verdict chain).
+
+`ci-gate-verdict.sh` takes an optional `--base-evidence FILE`. With a profile that sets `"differential": true`, a failed required identity passes as *inherited* only when ALL hold:
+
+. the evidence says the Gate ruleset is `strict` (owner ruling 2026-11-30: strict=true on every differential repository) and the base was readable;
+. every failed job of the identity concluded `failure` (never `cancelled`, `skipped`, `timed_out`, `neutral`: those are not a red base);
+. the identity is red at the base tip;
+. both signatures are *complete* (design 3.2 as revised in 7208a2e): a reported failing-test count `n > 0` and exactly `n` distinct named tests; annotations alone are never complete;
+. the failing tests of the head are a *subset* of those of the base (a new failing test inside a red check blocks);
+. the base has been red for at most 7 days (the base-red budget); a future `red_since` blocks.
+
+The description is then `inherited: <workflow>:<job> red on <base ref>@<sha7>`, and the step summary lists it. Malformed evidence is a failure, never silently ignored.
+
+Evidence file (written by the publisher from the API, never by a pull request):
+
+[source,json]
+----
+{"base_ref": "main", "base_sha": "<40 hex>", "strict": true, "unreadable": false,
+ "entries": {"t.yml:test": {"head": {"failed_count": 1, "tests": ["a"]},
+                            "base": {"state": "failure", "red_since": 1795900000,
+                                     "sig": {"failed_count": 2, "tests": ["a", "b"]}}}}}
+----
+
+Controls: `tests/ci-gate-differential.sh` (28 checks, four of them verified by mutating the verdict to see them fail).
+
+*Not done in this change (and not claimed):* (1) a live run of the publisher against a real repository (offline controls only); (2) re-evaluating open pull requests whose standing status begins `inherited:` when the base tip moves, so a base that turned green flips them to failure (the verdict already flips when given fresh evidence); (3) enabling `"differential": true` on proven-cicd-and-workflows and evaluating one live pull request; (4) the Gate ruleset being `strict` is read from evidence, not set here (the owner applies rulesets).

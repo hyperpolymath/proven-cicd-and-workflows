@@ -154,24 +154,7 @@ failure_signature() {
       zero=$(jq -c '(.steps // []) | length == 0' "$API_BODY")
     fi
   fi
-  jq -n --argjson ann "$ann" --argjson steps "$steps" --argjson zero "$zero" --arg out "$out" '
-    def mask: gsub("[0-9a-fA-F]{40}"; "<sha>") | gsub("/home/runner[^ \"]*"; "<path>")
-              | gsub("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z?"; "<ts>") | gsub("[0-9]+"; "<n>") | gsub("\\s+"; " ") | sub("^ "; "") | sub(" $"; "");
-    # Boilerplate every failed step emits says nothing about WHICH failure it is: never an identity.
-    def generic: test("^process completed with exit code <n>\\.?$"; "i") or test("^the operation was canceled\\.?$"; "i");
-    def infra_msg: test("payments? .*(failed|spending limit)|spending limit|billing"; "i");
-    def runner_msg: test("the job was not started|runner.*(lost communication|unavailable|offline)|self-hosted runner.*lost"; "i");
-    ([ $ann[] | select(.annotation_level == "failure") | (.message // "") ]) as $raw
-    | ([ $raw[] | select(test("^\\s*(not ok|FAIL(ED)?:?|--- FAIL:|✗|failures?:)\\s*"; "i")) | sub("^\\s*(not ok|FAIL(ED)?:?|--- FAIL:|✗|failures?:)\\s*[0-9]*\\s*-?\\s*"; ""; "i") | mask | select(length > 0) ] | unique) as $tests
-    | ([ $raw[] | mask | select(length > 0 and (generic | not)) ] | unique) as $msgs
-    # The failing-test COUNT the run itself reports (check-run title or summary, or an annotation), read before masking.
-    | (($out + " " + ($raw | join(" "))) | [ scan("(?i)([0-9]+)\\s+(?:tests?\\s+)?(?:failed|failures?)"), scan("(?i)(?:failed|failures?):\\s*([0-9]+)") ] | map(.[0] | tonumber) | first) as $count
-    # design 3.2 (7208a2e): strong only when COMPLETE: a count n > 0 and exactly n distinct identities.
-    | { failed_count: $count, strength: (if $count != null and $count > 0 and ($tests | length) == $count then "strong" else "weak" end),
-        steps: ($steps | map(mask) | unique), messages: $msgs, tests: $tests,
-        zero_steps: $zero,
-        infra: (if any($raw[]; infra_msg) and $zero == true then "Billing"
-                elif any($raw[]; runner_msg) then "RunnerUnavailable" else null end) }'
+  jq -n --argjson ann "$ann" --argjson steps "$steps" --argjson zero "$zero" --arg out "$out" -f "$ROOT/profiles/ci-gate/signature.jq"
 }
 # observation_for SHA CONTEXT -> one obs object. Worst of the check runs / statuses of that name.
 observation_for() {
