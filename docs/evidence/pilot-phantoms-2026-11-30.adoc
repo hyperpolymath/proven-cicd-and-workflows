@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Pilot phantom and start-failure report, 2026-11-30 (S7)
+
+Work package S7 of `docs/design/CI-PROGRAMME-2026-W49.adoc` (6.1). *Owner action list, not an instruction to anyone else.* This report changes nothing: no ruleset, no workflow, no label.
+
+== How it was produced, and what it cannot say
+
+* Required contexts: `GET repos/R/rules/branches/{default}` per repository, read by the hub at about 17:00Z on 2026-11-30.
+* Producers: `scripts/pr-producers.sh --dir <shallow clone at the default-branch tip>/.github/workflows --context ...` (branch `ci/s1b-producer-map`, PR #198), run by the hub at about 17:10Z with each repository's *full* required list. Exit 0 for all three repositories that had candidates. I (the implementer) did not read these repositories myself: the table is the hub's output, relayed.
+* A context with `exists: false` is the evidence for `Phantom`. A context that exists but is `conditional` (job `if:`, path filter, or not triggered on pull requests) is the evidence for `TriggerGap`, not for retirement.
+* Not covered: whether each workflow is enabled in repository settings; retired-caller presence (`ci-gate-tamper-guard-caller.yml`, `pull_request_target`) was *not re-read* for this report. The design's own read of the template clones named mathesis, rsr-template-repo and tsunami-breaker; treat that as the list to confirm in S8, not as a finding of this report.
+* Repositories with no required contexts at the time of the read: kyq, idris2x, hvn-dehallucinator. Nothing to retire; S8 adds the caller and, later, the one-context gate ruleset.
+
+== Table
+
+[cols="2,1,3,3",options="header"]
+|===
+|Repository |Required |No producer (phantom or missing caller) |Conditional producer (TriggerGap risk)
+|proven-cicd-and-workflows |1 (`CI / gate`) |none |none
+|proven-tests-and-benches |19 |`CI / gate` only (no caller yet; the S8 caller with context `CI / gate` supplies it) |none; 18 of 19 have an unconditional pull-request producer
+|cicd-squabbler |1 (`scan / gitleaks`) |none |none
+|rsr-template-repo |0 (strict rule with an empty list) |none |none
+|ijson-jcs |1 (`CI/gate`) |`CI/gate` (no caller on `main`; S8 adds it) |none
+|arghda-core, snifs, bofj-kitt, Protoctist.jl |1 (`scan / gitleaks`) each |none |none
+|atoma |2 (`CI/gate`, `Atoma soundness gate`) |none by the hub's observed-on-main test; producers not mapped |not mapped
+|mathesis |1 (`CI/gate`) |none by the hub's observed-on-main test; producer not mapped |not mapped
+|echo-types |31 |`CI/gate` (gate caller, S8) and *`Hypatia`* (no workflow produces it) |`Hypatia Neurosymbolic Analysis` (`hypatia-scan.yml`, has an `if:`, runs on pull requests)
+|kyq, idris2x, hvn-dehallucinator |0 |none |none
+|===
+
+*Correction to the design.* The design (1.1) quotes a measured "16 phantoms" for proven-tests-and-benches #114. At today's default-branch tip 18 of 19 required contexts have an unconditional pull-request producer; the single unproduced context is the gate's own. If #114 was blocked by 16 or 17 never-reporting checks on 2026-11-27, that was the state of that branch then or a different head; it does not hold now. Re-read #114's own head before attributing its block to phantoms.
+
+== The one non-gate phantom: echo-types `Hypatia`
+
+`Hypatia` is required by ruleset 26696686 (per the hub's read) and no workflow at the tip produces it; the real producer is named `Hypatia Neurosymbolic Analysis`. Retiring `Hypatia` removes a requirement nothing can satisfy; it adds none and weakens no running check (4.4 phase 1). Report mode only. *Run from a checkout of metadatastician/standards; read the report before any `--apply`; the owner applies, one repository at a time:*
+
+[source,shell]
+----
+bash scripts/retire-phantom-contexts.sh --repo hyperpolymath/echo-types \
+  --context 'Hypatia'
+----
+
+Exit 3 means a REFUSED, UNKNOWN or WROTE-UNVERIFIED row: stop and read it. Do not pass `CI/gate` or `CI / gate` for any pilot (Appendix C of the design); the script's default target is `CI/gate` itself, so `--context` is mandatory.
+
+Separately, `Hypatia Neurosymbolic Analysis` is conditional: if it is meant to be required, the `if:` makes it a `TriggerGap` source for pull requests it skips. That is a workflow decision for the repository, not a retirement.
+
+== Gate naming (blocks S8 on two repositories)
+
+`templates/ci-gate-caller.yml` posts the context `CI/gate`. This repository's own caller overrides it to `CI / gate`. The proven-tests-and-benches ruleset 23871257 requires `CI / gate`. A caller rendered from the template without that override would leave `CI / gate` unsatisfiable. Decision 1 (owner, via the hub): override `context: "CI / gate"` in that repository's caller (recommended: no ruleset edit), or edit the ruleset, or rename the template default estate-wide (wave 2).
+
+== What is not retired
+
+No retire command is given for any `CI/gate` or `CI / gate`: those are the one gate context per repository (4.1), supplied by the S8 caller.
