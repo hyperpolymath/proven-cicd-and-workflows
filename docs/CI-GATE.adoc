@@ -212,6 +212,8 @@ Evidence file (written by the publisher from the API, never by a pull request):
                                      "sig": {"failed_count": 2, "tests": ["a", "b"]}}}}}
 ----
 
-Controls: `tests/ci-gate-differential.sh` (28 checks, four of them verified by mutating the verdict to see them fail).
+The file must hold exactly ONE JSON document, and that document is both validated and used (a second document is refused). Every entry must have this shape: `head` and `base.sig` are `{"failed_count": integer or null, "tests": [strings]}`, `base.state` is a string, `base.red_since` is a number or null. A signature whose `tests` holds anything but strings is refused as malformed evidence (and `complete` re-checks it). Absent entries and weak signatures (null count) are valid and never establish inheritance.
+
+Controls: `tests/ci-gate-differential.sh` (38 checks; seven planted-bad evidence files that the first version accepted are refused now: null or non-string test names, two documents, a numeric entry, a non-object base, a non-numeric `red_since`; and the verdict mutations see the earlier checks fail).
 
 *Not done in this change (and not claimed):* (1) a live run of the publisher against a real repository (offline controls only); (2) re-evaluating open pull requests whose standing status begins `inherited:` when the base tip moves, so a base that turned green flips them to failure (the verdict already flips when given fresh evidence); (3) enabling `"differential": true` on proven-cicd-and-workflows and evaluating one live pull request; (4) the Gate ruleset being `strict` is read from evidence, not set here (the owner applies rulesets).
