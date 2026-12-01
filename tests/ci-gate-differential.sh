@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Offline controls for the differential CI/gate verdict (W49 S6, design 3.8 Option 1). They drive the pure
 # verdict script with hand-built jobs, runs and base evidence; no network. The PUBLISHER is not exercised
-# here: it does not yet collect base evidence (see docs/CI-GATE.adoc, Differential mode). Example-based
+# here: the builder and the publisher chain have their own controls in tests/ci-gate-base-evidence.sh. Example-based
 # regression controls, not formally proven tests.
 set -uo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -71,6 +71,30 @@ ev '["a"]' 1 failure '["a"]' 1 $((1 * DAY)) true true; run --base-evidence "$wor
 expect 'base unreadable: fail closed' failure 1 "failed: t.yml:test"
 printf '{"nonsense":true}\n' > "$work/ev.json"; run --base-evidence "$work/ev.json"
 expect 'malformed evidence: fail closed with its own reason' failure 1 "base evidence is malformed"
+# --- planted-bad evidence (review fixes): each of these was ACCEPTED by the first version of the gate ---
+ev '[null]' 1 failure '[null]' 1 $((1 * DAY)); run --base-evidence "$work/ev.json"
+expect 'null test names on both sides (count 1): refused as malformed evidence' failure 1 "base evidence is malformed"
+ev '[1]' 1 failure '[1]' 1 $((1 * DAY)); run --base-evidence "$work/ev.json"
+expect 'a non-string test name: refused as malformed evidence' failure 1 "base evidence is malformed"
+ev '["a"]' 1 failure '["a"]' 1 $((1 * DAY)); run --base-evidence "$work/ev.json"
+expect 'control: the valid ["a"] signature still inherits' success 0 "inherited:"
+cp "$work/ev.json" "$work/good.json"
+{ jq -c '.base_sha = "x"' "$work/good.json"; jq -c . "$work/good.json"; } > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'two evidence documents (invalid first, valid last) are refused, not read as the first' failure 1 "base evidence is malformed"
+{ jq -c . "$work/good.json"; jq -c . "$work/good.json"; } > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'two valid evidence documents are refused too (exactly one document)' failure 1 "base evidence is malformed"
+mk success; jq -c '.entries = {"t.yml:test": 17}' "$work/good.json" > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'an entry that is a number is malformed evidence even when every job passed' failure 1 "base evidence is malformed"
+jq -c '.entries["t.yml:test"].base = "failure"' "$work/good.json" > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'an entry whose base is not an object is malformed evidence' failure 1 "base evidence is malformed"
+jq -c '.entries["t.yml:test"].base.red_since = "yesterday"' "$work/good.json" > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'a red_since that is neither a number nor null is malformed evidence' failure 1 "base evidence is malformed"
+jq -c '.entries = {}' "$work/good.json" > "$work/ev.json"; run --base-evidence "$work/ev.json"
+expect 'control: empty entries are valid evidence (all jobs green: success)' success 0 "all 2 required checks passed"
+ev '[]' null failure '[]' null $((1 * DAY)); run --base-evidence "$work/ev.json"
+expect 'control: valid weak signatures (null count, no tests) are accepted as evidence (all green: success)' success 0 "all 2 required checks passed"
+mk failure
+# --- end planted-bad evidence ---
 run --base-evidence "$work/missing.json"
 expect 'missing evidence file: fail closed' failure 1 "missing"
 ev '["a"]' 1 failure '["a"]' 1 $((1 * DAY)); run
