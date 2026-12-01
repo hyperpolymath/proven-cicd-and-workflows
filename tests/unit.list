@@ -32,4 +32,5 @@ pr-evidence
 pr-verdict-fixtures
 proven-kit-run
 ci-gate-differential
+proven-bench-run
 ci-gate-base-evidence

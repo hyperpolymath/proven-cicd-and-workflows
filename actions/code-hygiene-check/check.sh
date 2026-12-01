@@ -48,7 +48,17 @@ source_paths=(
 echo 'Scanning implementation source for untracked debt markers...'
 debt="$({ git grep --untracked -n -E -w 'TODO|FIXME|XXX|HACK|STUB' -- \
   "${source_paths[@]}" "${allow_args[@]+"${allow_args[@]}"}" || true; } \
-  | perl -ne 'print if /:[0-9]+:.*\b(?:TODO|FIXME|XXX|HACK|STUB)\b(?!\(#[0-9]+\))/')"
+  | perl -ne '
+    # A heredoc delimiter (<<'WORD' ... WORD) is a quoting device, not
+    # debt. Strip openers; treat a bare marker line as a terminator only in
+    # shell files, where it cannot be a comment (a bare TODO in a block
+    # comment of another language is still a real marker).
+    next unless /^(.*?):[0-9]+:(.*)$/s;
+    ($f, $t) = ($1, $2);
+    $t =~ s/<<-?\s*[\x27"\\]?(?:TODO|FIXME|XXX|HACK|STUB)[\x27"]?//g;
+    next if $f =~ m{\.(?:sh|bash)$} && $t =~ /^\s*(?:TODO|FIXME|XXX|HACK|STUB)\s*$/;
+    print if $t =~ /\b(?:TODO|FIXME|XXX|HACK|STUB)\b(?!\(#[0-9]+\))/;
+  ')"
 if [[ -n "$debt" ]]; then
   echo '::error::Untracked debt markers found in implementation source:' >&2
   printf '%s\n' "$debt"

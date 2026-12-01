@@ -82,10 +82,21 @@ with no command and no N/A reason and no unexpired waiver, an empty reason, a
 test run that executed zero tests, and any skipped or cancelled job all fail
 `proven / verdict`.
 
-Bench classes: Unacceptable (more than 50% worse than baseline) blocks;
-Acceptable (20 to 50% worse) fails until a reviewer applies the
-`bench-approved` label; Ordinary (within 20%) and Extraordinary (better by more
-than 20%) pass. With no history and `baselining` unset the bench fails.
+Bench classes are judged against a tolerance T: Unacceptable (more than 2.5 x T
+worse than baseline) blocks; Acceptable (T to 2.5 x T worse) fails until a
+reviewer applies the `bench-approved` label; Ordinary (within T) and
+Extraordinary (better by more than T) pass. T = max(20%, 3 x spread), where the
+spread is the coefficient of variation of the last 10 main samples (below 3
+samples there is no spread and T is 20%, so the band is the old 20 / 50). Three
+sigma because a shared runner swings by more than a fixed 20% (rsr-template
+main read +0.12% and +21.41% on unrelated commits a minute apart) and three
+sigma keeps a false alarm on pure noise near 0.3% a run. A baseline whose T
+would exceed 35% is `TooNoisy`: no verdict, the bench fails closed, and the
+cap guarantees that a 2x slowdown is Unacceptable whenever a verdict is given.
+Each measurement is the MEDIAN of `BENCH_RUNS` timed runs (default 5, from 5 to
+25) after one discarded warm-up run, so the bench command runs `BENCH_RUNS` + 1
+times per job: keep it short enough for the job timeout. With no history and
+`baselining` unset the bench fails.
 
 == 3. Required check names (org ruleset)
 
