@@ -31,3 +31,4 @@ proven-run-parser
 pr-evidence
 pr-verdict-fixtures
 ci-gate-differential
+proven-bench-run
