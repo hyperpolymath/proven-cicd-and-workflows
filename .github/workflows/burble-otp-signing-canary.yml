@@ -39,7 +39,7 @@ jobs:
           api="repos/$GITHUB_REPOSITORY/actions"
           gh api "$api/runs/$GITHUB_RUN_ID" | jq -e --arg sha "$GITHUB_SHA" '
             .event == "push" and .head_sha == $sha and .run_attempt == 1 and
-            .path == ".github/workflows/burble-otp-signing-canary.yml" and
+            (.path | split("@")[0]) == ".github/workflows/burble-otp-signing-canary.yml" and
             .head_branch == "canary/burble-otp-signing" and .repository.id == 1182799830' >/dev/null
           artifact=$(gh api "$api/artifacts/$ARTIFACT_ID")
           name="burble-otp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
