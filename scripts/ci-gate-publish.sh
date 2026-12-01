@@ -255,9 +255,21 @@ while :; do
     -f "$SUITE/profiles/ci-gate/join-checks.jq" > "$WORK/jobs.json" || die 'check runs are malformed'
   # Headroom for the next poll's reads: the run pages, the check-run pages and the status read.
   poll_cost=$((10 + $(jq length "$WORK/check-runs.json") / 100 + $(jq length "$WORK/workflow-runs.json") / 100))
+  # b1. differential profiles only: the base evidence (read-only; see docs/CI-GATE.adoc "Differential mode").
+  # 0 written, 3 nothing to do, 1 tool error -> absolute (fail closed), 2 unavailable -> pending, never failure.
+  base_args=()
+  brc=0
+  REPO="$REPO" HEAD_SHA="$HEAD_SHA" CONTEXT="$CONTEXT" GATE_NAME="$GATE_NAME" PROFILE="$PROFILE" SUITE="$SUITE" WORK="$WORK" \
+    CI_GATE_STATUS_LIB="$CI_GATE_STATUS_LIB" \
+    bash "$SUITE/scripts/ci-gate-base-evidence.sh" || brc=$?
+  case $brc in
+    0) base_args=(--base-evidence "$WORK/base-evidence.json") ;;
+    2) read_failed 2 'could not read the base evidence' ;;
+    *) ;;
+  esac
   rc=0
   bash "$SUITE/scripts/ci-gate-verdict.sh" \
-    --profile "$PROFILE" --repository "$REPO" \
+    --profile "$PROFILE" --repository "$REPO" ${base_args[@]+"${base_args[@]}"} \
     --jobs "$WORK/jobs.json" --workflow-runs "$WORK/workflow-runs.json" \
     --gate-name "$GATE_NAME" --context "$CONTEXT" --now "${CI_GATE_NOW:-$(date +%s)}" \
     --timeout-minutes "$TIMEOUT_MINUTES" --summary "$WORK/summary.md" > "$WORK/verdict.txt" || rc=$?
