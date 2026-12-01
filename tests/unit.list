@@ -31,3 +31,5 @@ proven-run-parser
 pr-evidence
 pr-verdict-fixtures
 proven-kit-run
+ci-gate-differential
+ci-gate-base-evidence
