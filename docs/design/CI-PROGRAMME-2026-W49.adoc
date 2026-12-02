@@ -804,7 +804,7 @@ default-branch head. Step 2 has no canary precondition (see the ruling below).
 
 Owner ruling 2026-11-30 (4.4): step 2 below (non-gate phantoms only) runs *first*, before the caller
 PR and the canary; step 1 runs after the canary evidence. If a repository's
-Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds nothing for that repository.
+Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds no new ruleset for that repository, but the owner still checks that rule's `strict_required_status_checks_policy` and sets it to `true` when it is off (owner ruling 2026-12-02, section 3.8); the S6 canary only detects a mismatch, it does not correct it.
 
 *1. Add one gate ruleset* (a separate ruleset, so Branch-Floor stays as canon defines it):
 
