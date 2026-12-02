@@ -496,7 +496,7 @@ introduces" true at merge time:
   to date with base), which the owner chose on 2026-12-02 (see below).
   Canaried on this repository first (section 4.3).
 +
-Owner ruling 2026-12-02: option (b). Every repository with "differential": true requires PRs to be up to date with the base (strict_required_status_checks_policy: true on the ruleset that requires the gate context), so an inherited pass is always judged against the current base tip at merge.
+Owner ruling 2026-12-02: option (b). Every repository with "differential": true requires PRs to be up to date with the base (strict_required_status_checks_policy: true on the ruleset that requires the gate context), so a PR can merge only when its head contains the current base tip; a base commit move therefore forces an update and a fresh gate evaluation against the new `base_sha`. A change in the base's check results without a new base commit is not re-evaluated at merge: inherited results are judged at evaluation time against the recorded `base_sha` and refreshed by the scheduled or manual sweep (the residual window above). Re-evaluating open heads on every base status change would be a separate owner decision.
 * *Option 2 -- most dependable and auditable*: an *acknowledged-breakage ledger*,
   `profiles/ci-gate/<owner>/<repo>.broken.json`, entries `{check, base_sha, signature, until,
   issue}`, opened by the steward as a draft PR here and merged by the owner. The gate passes an
@@ -834,7 +834,7 @@ only field that changes is the context: `CI / gate` for `hyperpolymath/proven-ci
 (its existing ruleset already requires it; add nothing there), `CI/gate` for every other pilot.
 `integration_id` 15368 is the GitHub Actions app; it stops a hand-posted status from satisfying
 the rule. *Verify on the first repository* that the gate's status is attributed to that app
-before applying it elsewhere; if not, drop `integration_id`. `strict` is true (owner ruling 2026-12-02): it makes the gate's inherited passes fresh at merge; the cost is updating a PR's branch when main moves.
+before applying it elsewhere; if not, drop `integration_id`. `strict` is true (owner ruling 2026-12-02): a base commit move forces a branch update and a fresh gate evaluation; base check-result changes without a new commit are refreshed by the sweep, not at merge (section 3.8). The cost is updating a PR's branch when main moves.
 
 *2. Retire the other phantoms*, from a standards checkout, report mode first:
 
