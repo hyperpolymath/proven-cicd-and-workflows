@@ -830,11 +830,11 @@ Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds no new ruleset
 ----
 
 Apply: `gh api -X POST repos/OWNER/NAME/rulesets --input gate-ruleset.json`. Per repository the
-only field that changes is the context: `CI / gate` for `hyperpolymath/proven-cicd-and-workflows`
+fields that change are the context and `strict`: the context is `CI / gate` for `hyperpolymath/proven-cicd-and-workflows`
 (its existing ruleset already requires it; add nothing there), `CI/gate` for every other pilot.
 `integration_id` 15368 is the GitHub Actions app; it stops a hand-posted status from satisfying
 the rule. *Verify on the first repository* that the gate's status is attributed to that app
-before applying it elsewhere; if not, drop `integration_id`. `strict` is true (owner ruling 2026-12-02): a base commit move that the head does not already contain forces a branch update and a fresh gate evaluation of the new head; if the head already contains the new tip, its inherited result stands until the S6 default-branch re-evaluation or a sweep re-judges it; base check-result changes without a new commit are handled the same way, not at merge (section 3.8). The cost is updating a PR's branch when main moves.
+before applying it elsewhere; if not, drop `integration_id`. `strict_required_status_checks_policy` is `true` for every repository whose profile sets `"differential": true` (owner ruling 2026-12-02, section 3.8) and `false` for the others; setting it `true` for every pilot is the architect's recommendation (it stops a profile edit from silently loosening merge freshness) but needs its own owner decision because it costs extra branch updates and builds. With strict on, a base commit move that the head does not already contain forces a branch update and a fresh gate evaluation of the new head; if the head already contains the new tip, its inherited result stands until the S6 default-branch re-evaluation or a sweep re-judges it; base check-result changes without a new commit are handled the same way, not at merge (section 3.8). The cost is updating a PR's branch when main moves.
 
 *2. Retire the other phantoms*, from a standards checkout, report mode first:
 
