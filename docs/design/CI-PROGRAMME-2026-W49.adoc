@@ -493,8 +493,10 @@ introduces" true at merge time:
   becomes `failure`. The residual window between the base turning green and that re-evaluation is
   the same last-writer-wins window documented for the interim gate (`docs/CI-GATE.adoc`, "Residual
   limit"); the stronger control is `strict_required_status_checks_policy: true` (head must be up
-  to date with base), not chosen because it forces every PR to rebase on every base move.
+  to date with base), which the owner chose on 2026-12-02 (see below).
   Canaried on this repository first (section 4.3).
++
+Owner ruling 2026-12-02: option (b). Every repository with "differential": true requires PRs to be up to date with the base (strict_required_status_checks_policy: true on the ruleset that requires the gate context), so an inherited pass is always judged against the current base tip at merge.
 * *Option 2 -- most dependable and auditable*: an *acknowledged-breakage ledger*,
   `profiles/ci-gate/<owner>/<repo>.broken.json`, entries `{check, base_sha, signature, until,
   issue}`, opened by the steward as a draft PR here and merged by the owner. The gate passes an
@@ -635,7 +637,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 |S3 |*Verdict module* in squabble-core (`verdict.rs`), map from `board::Reason` plus base evidence; `squabble verdict --json`. Conformance test reads the corpus at a pinned proven-cicd SHA. |6 h |All fixtures pass; mutation of any derivation step fails ≥ 1 fixture; `MergeabilityUnknown` no longer reachable as a verdict.
 |S4 |*Creusot contracts* for properties 3-5 on `verdict.rs`. |4 h |Creusot gate here green on squabbler; one planted violation refused.
 |S5 |*Canary evidence* in profiles: `canary` member, validator rules, negative controls. |3 h |`tests/ci-gate.sh` and new controls pass; existing 20 profiles still validate (member optional until wave 2).
-|S6 |*Differential `ci-gate`* (Option 1, behind `"differential": true`), signature compare, base-red budget. |8 h |Offline controls for complete-subset pass, new-test block, generic-annotation (weak) block, count ≠ identities block, budget expiry, base-tip move re-evaluates `inherited:` statuses (green base flips them to failure), base unreadable → fail closed; enabled on proven-cicd only; one live PR evaluated.
+|S6 |*Differential `ci-gate`* (Option 1, behind `"differential": true`), signature compare, base-red budget. |8 h |Offline controls for complete-subset pass, new-test block, generic-annotation (weak) block, count ≠ identities block, budget expiry, base-tip move re-evaluates `inherited:` statuses (green base flips them to failure), base unreadable → fail closed; enabled on proven-cicd only; one live PR evaluated. The profile validator refuses "differential": true unless the repository is listed as having strict up-to-date required, plus a canary check that the live ruleset reads strict=true.
 |S7 |*Pilot phantom and start-failure report* per pilot repository (needs API access, see 6.3). |2 h |Table: ruleset contexts, producer present?, retired callers present?; handed to owner.
 |S8 |*Pilot rollout*: per pilot repo one draft PR: render `ci-gate.yml` via `ci-gate-caller.sh render`, add or repin `proven.yml` caller, write `.proven.toml` with D-grade categories and N/A reasons, delete the retired guard caller (a file deletion inside the PR, owner reviews). |1-2 h per repo |PR open as draft; `proven / verdict` and `CI/gate` both report on it; steward verdict READY, NEEDS-REVIEW or WAITING-ON-OWNER (not PR-BROKEN from our own change).
 |S9 |*Drift comparator* in squabbler `chains`: compare each caller with the template at its pin and the latest released pin; `squabble drift --json`. |4 h |Detects edited caller, stale pin, leftover guard caller, missing lock entry on fixtures; no writes.
@@ -818,7 +820,7 @@ Branch-Floor ruleset already lists `CI/gate` by hand, step 1 adds nothing for th
     {
       "type": "required_status_checks",
       "parameters": {
-        "strict_required_status_checks_policy": false,
+        "strict_required_status_checks_policy": true,
         "do_not_enforce_on_create": false,
         "required_status_checks": [ { "context": "CI/gate", "integration_id": 15368 } ]
       }
@@ -832,8 +834,7 @@ only field that changes is the context: `CI / gate` for `hyperpolymath/proven-ci
 (its existing ruleset already requires it; add nothing there), `CI/gate` for every other pilot.
 `integration_id` 15368 is the GitHub Actions app; it stops a hand-posted status from satisfying
 the rule. *Verify on the first repository* that the gate's status is attributed to that app
-before applying it elsewhere; if not, drop `integration_id`. `strict` is false because
-differential gating and `CuredOnBase` handle staleness without forcing every PR to rebase.
+before applying it elsewhere; if not, drop `integration_id`. `strict` is true (owner ruling 2026-12-02): it makes the gate's inherited passes fresh at merge; the cost is updating a PR's branch when main moves.
 
 *2. Retire the other phantoms*, from a standards checkout, report mode first:
 
