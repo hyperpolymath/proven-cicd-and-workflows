@@ -26,3 +26,13 @@ holds the *spec side* of the gate-verdict type: the evidence record the verdict 
 * `Pending` older than `timeout_minutes` is recorded as `Infra Timeout`.
 * Review-thread resolution is only readable through GraphQL. Where GraphQL is refused (cloud agent
   sessions) `review_threads` is `null` with the reason in `review_threads_error`; a count is never invented.
+
+== Producer map (S1b)
+
+`bash scripts/pr-producers.sh (--dir DIR | --repo OWNER/REPO --ref BASE_TIP_SHA) --context C ...` prints `{context: {exists, conditional, workflow, on_pull_request, via}}`, the shape `pr-evidence.sh --producers FILE` takes. It reads the workflows at the *base tip* (GET only), so a context with `exists: false` is the evidence for `Phantom`, and `conditional: true` (pull_request path filter, job `if:`, or not triggered on pull requests) is the evidence for `TriggerGap`.
+
+* `via: job` a job display name matches (`${{ }}` in a name is a wildcard).
+* `via: reusable` a job calls a reusable workflow: local callee jobs give `"<caller> / <callee job>"`; a remote callee gives the prefix `"<caller> / "`, so a remote call is never called a phantom for want of reading it. Jobs of `workflow_call`-only files never produce a bare name.
+* `via: text` the context appears *quoted* in a workflow file (a status a script posts, such as the gate's own context). Weaker evidence; it errs towards "has a producer", never towards a false Phantom.
+* An unparsable workflow file is exit 3, never "no producer". A missing `.github/workflows` directory is an answer (nothing is produced).
+* Not decided: whether the workflow is enabled in the repository settings, or the values of a non-literal matrix.
