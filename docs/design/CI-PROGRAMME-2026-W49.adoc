@@ -449,7 +449,7 @@ edit is PR-BROKEN; billing and runner start failures stay Infra. Section 3.3 is 
   deadline). In Rust this is the exhaustive `match`; the fixture corpus covers every arm.
 . *Determinism*: same evidence → same verdict; the function reads no clock except `evidence_at`.
 . *No blame for the base*: if, for every failing `c`, `obs(H,c) = Fail(s)`, `obs(T,c) =
-  Fail(s')` and `s ~ s'`, or `cured(c)`, the verdict is not PR-BROKEN.
+  Fail(s')` and `s ~ s'`, or `cured(c)`, and no check is a PR-caused `workflow-cannot-start` (3.5; that case has no `Fail` observation, only a start failure the PR introduced), the verdict is not PR-BROKEN.
 . *Replayable*: the archived evidence record alone (no API read) reproduces the verdict.
 . *Infra is never PR-BROKEN*, except `workflow-cannot-start` as defined in 3.3 (ruling on 3.5):
   `Billing`, `RunnerUnavailable`, `RateLimited` and `Timeout` never yield PR-BROKEN, and a
@@ -635,7 +635,7 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 |S1 |*Evidence extractor* `scripts/pr-evidence.sh OWNER/REPO PR` (read-only `gh api`, extends `inspect-pr-ci.sh`): head, base-tip and merge-base observations, workflow runs incl. zero-job, signatures marked strong or weak (failing-test identities where the run reports them), mergeability, ruleset contexts. JSON schema `docs/design/pr-verdict/evidence.schema.json`. |4 h |Schema-valid JSON for every open PR in proven-cicd and 3 fixture repos; a fake-`gh` test covers startup_failure, billing annotation, 304, pagination, null mergeable.
 |S2 |*Fixture corpus* here: ≥ 1 fixture per verdict arm, per `BrokenCause`, per property counter-example (≥ 30). |3 h |`tests/pr-verdict-fixtures.sh` validates every fixture against the schema; reviewed in a draft PR.
 |S3 |*Verdict module* in squabble-core (`verdict.rs`), map from `board::Reason` plus base evidence; `squabble verdict --json`. Conformance test reads the corpus at a pinned proven-cicd SHA. |6 h |All fixtures pass; mutation of any derivation step fails ≥ 1 fixture; `MergeabilityUnknown` no longer reachable as a verdict.
-|S4 |*Creusot contracts* for properties 3-5 on `verdict.rs`. |4 h |Creusot gate here green on squabbler; one planted violation refused.
+|S4 |*Creusot contracts* for properties 3 and 5 on `verdict.rs`; property 4 (replay) is *tested* by the archive replay, not contracted. |4 h |Creusot gate here green on squabbler; one planted violation refused.
 |S5 |*Canary evidence* in profiles: `canary` member, validator rules, negative controls. |3 h |`tests/ci-gate.sh` and new controls pass; existing 20 profiles still validate (member optional until wave 2).
 |S6 |*Differential `ci-gate`* (Option 1, behind `"differential": true`), signature compare, base-red budget. |8 h |Offline controls for complete-subset pass, new-test block, generic-annotation (weak) block, count ≠ identities block, budget expiry, base-tip move re-evaluates `inherited:` statuses (green base flips them to failure), base unreadable → fail closed; enabled on proven-cicd only; one live PR evaluated. The profile validator refuses "differential": true unless the repository is listed as having strict up-to-date required, plus a canary check that the live ruleset reads strict=true.
 |S7 |*Pilot phantom and start-failure report* per pilot repository (needs API access, see 6.3). |2 h |Table: ruleset contexts, producer present?, retired callers present?; handed to owner.
@@ -695,6 +695,24 @@ Estimates are *estimates* (focused agent-hours, not calendar), ordered by depend
 * *GitHub organisation*: the `pull_request_target` default block from 2026-12-02 will start-fail any
   remaining guard callers estate-wide; the steward classifies those as CI-BROKEN `Infra
   StartupFailure`, but the wave rollout should remove them first.
+
+=== 6.6 Implementer findings, accepted provisionally (hub 2026-11-30; the owner confirms)
+
+Found by the S1 and S2 implementation (draft PRs #192 and #193). Each is *provisional, hub 2026-11-30*
+until the owner confirms it; the design text above is not yet changed for them.
+
+[cols="1,4",options="header"]
+|===
+|Id |Finding and provisional ruling
+|S1-1 |"Process completed with exit code N." is emitted by every failed step and is never a failure identity. *Provisional: boilerplate is non-identifying.* Largely subsumed by the 3.2 revision in 7208a2e (annotation messages alone are never strong); the extractor keeps boilerplate out of `messages` and S1 must be aligned to complete-set signatures (count equals identities).
+|S1-2 |Review-thread resolution is only readable through GraphQL; an agent session records `review_threads = null`. *Provisional: `null` with thread resolution required is a NEEDS-REVIEW blocker `threads-unknown`; never READY on absence.*
+|S1-3 |The extractor does not compute the producer map (Appendix A step 9), so `Phantom` and `TriggerGap` cannot be derived from a record. *Provisional: add S1b, a producer-map extractor, this week.*
+|S2-1 |Step 7 owner acts "a question in the latest steward note" and "a ruleset, secret, tag or settings change named in the PR" have no evidence field. *Provisional: an explicit `pull.owner_acts` input (a list of named acts the steward records); step 7 reads it.*
+|S2-3 |CI-BROKEN `{cause, checks}` has one cause but checks can differ in cause. *Provisional: report the cause of the first matching clause in step-4 order; `checks` lists every matching check.*
+|S2-4 |The `ReviewBlocker` and `SupersededReason` vocabularies are unenumerated. *Provisional: adopt `changes-requested`, `unresolved-threads`, `approvals-missing`, `blocked-unexplained`, `threads-unknown`; and `head-already-landed`, `empty-diff`, `newer-duplicate`, `base-branch-gone`, `base-not-default-or-release`, `bump-superseded`.*
+|S4-1 |Property 3 (3.6) was false under the 3.5 ruling: a PR-caused start failure is PR-BROKEN with no `Fail` observation. *Provisional (hub 2026-11-30, from the S4 session): property 3 carries the extra exception, and S4 contracts properties 3 and 5 only; property 4 is tested.* Text of 3.6 and S4 already changed in this PR.
+|S2-5 |The squabbler implementer found two corpus gaps (a weak head signature naming only part of the failures; a Pending already past its deadline). Fixtures added in the S2b draft PR.
+|===
 
 == 7. Choices, labelled
 
