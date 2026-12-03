@@ -48,13 +48,13 @@ fail() { # <description> — print a failure verdict and stop
   exit 1
 }
 
-profile='' repository='' jobs='' wruns='' gate='' context='' now='' timeout='' summary=''
+profile='' repository='' jobs='' wruns='' gate='' context='' now='' timeout='' summary='' baseev=''
 while [[ $# -gt 0 ]]; do
   [[ $# -ge 2 ]] || fail 'ci-gate: usage error (option without a value)'
   case $1 in
     --profile) profile=$2 ;; --repository) repository=$2 ;; --jobs) jobs=$2 ;;
     --workflow-runs) wruns=$2 ;; --gate-name) gate=$2 ;; --context) context=$2 ;;
-    --now) now=$2 ;; --timeout-minutes) timeout=$2 ;; --summary) summary=$2 ;;
+    --now) now=$2 ;; --timeout-minutes) timeout=$2 ;; --summary) summary=$2 ;; --base-evidence) baseev=$2 ;;
     *) fail 'ci-gate: usage error (unknown option)' ;;
   esac
   shift 2
@@ -72,11 +72,35 @@ jq -e 'type == "array"' "$wruns" >/dev/null 2>&1 || fail 'ci-gate: workflow runs
 
 keptf=$(mktemp) || fail 'ci-gate: cannot create a temporary file'
 trap 'rm -f "$keptf"' EXIT
+
+# Differential evidence (S6, design 3.8 Option 1): OPTIONAL and used only when the profile says
+# "differential": true. Absent, the gate stays absolute. Present but malformed: failure (fail closed),
+# never silently ignored. Shape (written by the publisher from the API, never by a PR):
+#   {"base_ref":"main","base_sha":<40 hex>,"strict":true|false,"unreadable":true|false,
+#    "entries":{"<workflow file>:<job>": {"head":SIG,"base":{"state":"failure|success|...","sig":SIG,"red_since":EPOCH|null}}}}
+#   SIG = {"failed_count":int|null,"tests":[string]}
+evf=$(mktemp) || fail 'ci-gate: cannot create a temporary file'
+trap 'rm -f "$keptf" "$evf"' EXIT
+if [[ -n $baseev ]]; then
+  [[ -f $baseev ]] || fail 'ci-gate: base evidence file is missing'
+  # ONE document, validated whole and then used as that same document: slurped, so a second document (valid or
+  # not) is refused instead of being read by -e as the last and by the evaluator as the first. Every entry must
+  # have the schema shape: a SIG has a numeric-or-null failed_count and a tests array of strings; anything else is
+  # malformed evidence, never silently ignored. Absent entries and weak signatures (failed_count null) are valid.
+  jq -s -e 'def sig: type == "object" and (.failed_count | . == null or type == "number") and (.tests | type == "array" and all(.[]; type == "string"));
+            def entry: type == "object" and (.head | sig) and (.base | type == "object" and (.state | type == "string") and (.sig | sig) and (.red_since | . == null or type == "number"));
+            length == 1 and (.[0] | type == "object" and (.base_sha | type == "string" and test("^[0-9a-f]{40}$")) and (.base_ref | type == "string" and length > 0)
+              and (.strict | type == "boolean") and (.unreadable | type == "boolean") and (.entries | type == "object" and all(.[]; entry)))' "$baseev" >/dev/null 2>&1 \
+    || fail 'ci-gate: base evidence is malformed; no inheritance can be shown'
+  jq -c . "$baseev" > "$evf" || fail 'ci-gate: cannot read the base evidence'
+else
+  echo null > "$evf"
+fi
 # A file, not an argument: real workflow runs are large and would overflow the argument list.
 jq --arg gate "$gate" -f "$ROOT/profiles/ci-gate/select-runs.jq" "$wruns" > "$keptf" 2>/dev/null \
   || fail 'ci-gate: workflow runs are malformed'
 
-result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile keptw "$keptf" --slurpfile wr "$wruns" --arg gate "$gate" \
+result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile keptw "$keptf" --slurpfile wr "$wruns" --slurpfile evw "$evf" --arg gate "$gate" \
   --argjson now "$now" --argjson timeout "$timeout" '
   def active: ["queued", "in_progress", "waiting", "requested", "pending"];
   def names($a): $a | join(", ");
@@ -92,7 +116,24 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
      bad: [.jobs[] | select(.status == "completed" and .conclusion != "success") | (.conclusion // "no conclusion")],
      open: [.jobs[] | select(.status != "completed")]
    })) as $rows |
-  ($rows | map(select(.bad | length > 0))) as $failed |
+  # --- differential inheritance (design 3.8 Option 1, 7208a2e signatures) ---------------------------------
+  # A failed required identity is INHERITED only when ALL hold: the profile says differential, the evidence
+  # says the ruleset is strict and the base was readable, every failed job of the identity concluded `failure`
+  # (never cancelled, skipped, timed_out: those are not a red base), the identity is red at the base tip, BOTH
+  # signatures are complete (a reported failing-test count n > 0 and exactly n distinct named tests), the head
+  # failing tests are a SUBSET of those of the base, and the base has been red for at most 7 days (the base-red budget).
+  # Anything else blocks, as before: a weak or incomplete signature never establishes inheritance.
+  ($evw[0]) as $ev |
+  def complete($s): $s != null and ($s.failed_count | type) == "number" and $s.failed_count > 0
+    and (($s.tests | type) == "array") and ($s.tests | all(.[]; type == "string"))
+    and (($s.tests // []) | length) == $s.failed_count and (($s.tests // []) | unique | length) == $s.failed_count;
+  def inherits($e): $e != null and $e.base != null and $e.base.state == "failure" and complete($e.head) and complete($e.base.sig)
+    and (($e.head.tests - $e.base.sig.tests) | length) == 0
+    and (($e.base.red_since | type) == "number") and ($now - $e.base.red_since) >= 0 and ($now - $e.base.red_since) <= 604800;
+  (($profile[0].differential == true) and ($ev != null) and ($ev.strict == true) and ($ev.unreadable == false)) as $diffOn |
+  ($rows | map(select(.bad | length > 0))) as $failedAll |
+  ($failedAll | map(select($diffOn and ((.bad | unique) == ["failure"]) and inherits($ev.entries[.name])))) as $inherited |
+  ($failedAll | map(select(.name as $n | ($inherited | map(.name) | index($n)) == null))) as $failed |
   ($rows | map(select(.jobs | length == 0)) | map(.name)) as $missing |
   ($rows | map(select(.open | length > 0)) | map(.name)) as $unfinished |
   [$wr[0][] | select(.name != $gate) | select(.status as $s | active | index($s))] as $running |
@@ -108,6 +149,8 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
      {state: "failure", description: ("never reported: " + names($missing))}
    elif ($unfinished | length) > 0 then
      {state: "failure", description: ("never completed: " + names($unfinished))}
+   elif ($inherited | length) > 0 then
+     {state: "success", description: ("inherited: " + ($inherited | map(.name) | join(", ")) + " red on " + $ev.base_ref + "@" + ($ev.base_sha | .[0:7]))}
    else
      {state: "success", description: ("all " + ($req | length | tostring) + " required checks passed")}
    end) as $v |
@@ -116,6 +159,8 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
     ($rows | map("| " + .name + " | " +
       (if (.jobs | length) == 0 then "never reported"
        else (.jobs | map((.run.name // "?") + ": " + (.status) + "/" + (.conclusion // "-")) | join(", ")) end) + " |") | join("\n")) +
+    (if ($inherited | length) > 0 then "\n\nInherited (red on the base, not caused by this pull request; design 3.8): " + ($inherited | map(.name) | join(", ")) + " judged against " + $ev.base_ref + "@" + $ev.base_sha + "." else "" end) +
+    (if ($profile[0].differential == true) and ($diffOn | not) then "\n\nDifferential mode is on for this repository but inheritance was NOT applied (no evidence, evidence says the base was unreadable, or the ruleset is not strict): the gate is absolute." else "" end) +
     "\n\nWorkflow runs read: " + ($kept | length | tostring) + ", still active: " + ($running | length | tostring) +
     (if $age != null then "; oldest is " + ($age | tostring) + " min old (timeout " + ($timeout | tostring) + ")." else "." end) +
     "\n\nOnly GitHub Actions jobs of the latest attempt are counted; every job of a required identity (workflow file and job name) must succeed; skipped and neutral are not passes. Third-party checks are out of scope.\n")}

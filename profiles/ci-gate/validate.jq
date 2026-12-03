@@ -16,7 +16,8 @@ def workflow_path: clean_string and test("^\\.github/workflows/[A-Za-z0-9_.-]+\\
 def entry($forbidden): exact(["job", "workflow"]) and (.job | job_name($forbidden)) and (.workflow | workflow_path);
 (length == 1) and
 (.[0] |
-  exact(["checks", "repository", "schema_version"]) and
+  ((keys - ["differential"] | sort) == ["checks", "repository", "schema_version"]) and
+  ((has("differential") | not) or (.differential | type == "boolean")) and
   .schema_version == 2 and
   (.repository | repository) and .repository == $repository and
   (.checks | type == "array" and length > 0 and
