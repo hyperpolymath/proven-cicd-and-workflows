@@ -20,3 +20,27 @@ until = "2026-12-10"
 [categories.p2p.rust.waiver]
 reason = "no Rust smoke or p2p test yet; hyperpolymath/proven-cicd-and-workflows#162 and the proven-gate crate follow"
 until = "2026-12-10"
+
+# Taxonomy census (W49 S10; docs/design/CI-PROGRAMME-2026-W49.adoc 1.4). All 18 categories of the standards
+# list are declared. This declares what the repository claims, it is not proof: `enforced` means a gate here
+# runs the category and can fail a required verdict (design 1.4 census: unit, p2p, build, smoke run in the
+# umbrella; proof regression in the language and prover gates). `planned` dates are PROPOSALS for the owner.
+[taxonomy]
+unit = "enforced"
+p2p = "enforced"
+build = "enforced"
+smoke = "enforced"
+proof-regression = "enforced"
+e2e = { planned = "2026-12-31" }
+reflexive = { planned = "2026-12-31" }
+regression = { planned = "2026-12-31" }
+drift = { planned = "2026-12-31" }
+contract = { planned = "2026-12-31" }
+lifecycle = { planned = "2027-01-31" }
+property = { planned = "2027-01-31" }
+mutation = { planned = "2027-01-31" }
+fuzz = { planned = "2027-01-31" }
+compatibility = { planned = "2027-01-31" }
+type-safe = { planned = "2027-01-31" }
+execution-runtime = { na = "CI tooling with no long-running service or runtime surface to observe" }
+chaos = { na = "no long-running service to inject faults into; the gates are batch jobs" }
