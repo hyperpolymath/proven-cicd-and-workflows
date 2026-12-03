@@ -52,13 +52,11 @@ finish() { local class=$1 code=$2; echo "PROVEN_COVERAGE_CLASS=$class"; exit "$c
 [[ -d $workspace ]] || { echo "usage: proven-coverage-collect.sh detect|collect WORKSPACE [STAMPED_WORKFLOW]" >&2; finish not_run:usage 2; }
 workspace=$(cd "$workspace" && pwd)
 
-has_rust() { [[ -f $workspace/Cargo.toml ]]; }
-has_elixir() { [[ -f $workspace/mix.exs ]]; }
-has_js() { [[ -f $workspace/package.json ]]; }
-
+repo_root=$(realpath -e "$workspace") || finish not_run:usage 2
+plan=$(bash "$suite/scripts/coverage-projects.sh" "$repo_root") || finish not_run:projects 2
 if [[ $mode == detect ]]; then
   for l in rust elixir js; do
-    if "has_$l"; then echo "$l=true"; else echo "$l=false"; fi
+    if grep -q "^$l"$'\t' <<<"$plan"; then echo "$l=true"; else echo "$l=false"; fi
   done
   exit 0
 fi
@@ -78,26 +76,68 @@ version=
 [[ -n $stamped && -f $workspace/$stamped ]] &&
   version=$(head -n 2 "$workspace/$stamped" | sed -n 's/^# proven-cicd: [^@]*@\([^ ]*\) .*/\1/p')
 
-cov=$workspace/.proven-coverage
-# Only the collector-owned directory is removed; a consumer's own cov/ is never touched.
-rm -rf -- "$cov"; mkdir -p "$cov/raw" "$cov/proven"
-rows=$(mktemp); trap 'rm -f -- "$rows"' EXIT
+artifact_root=$repo_root/.proven-coverage
+rm -rf -- "$artifact_root" && mkdir -p "$artifact_root" || finish not_run:output 2
+scratch=$(mktemp -d) || finish not_run:output 2
+rows=$scratch/rows
+touch "$rows" || finish not_run:output 2
+trap 'rm -rf -- "$scratch"' EXIT
+
+# Count successful, executed tests in the runner's own summary. Absence of
+# a recognized count is null and cannot satisfy the independent judgement.
+run_tests() {
+  local lang=$1
+  shift
+  local rc=0
+  (cd "$workspace" && "$@") >"$scratch/test.log" 2>&1 || rc=$?
+  cat "$scratch/test.log" >&2
+  test_count=$(LC_ALL=C awk -v lang="$lang" '
+    lang=="rust" && /^test result: ok\. [0-9]+ passed;/ { n += $4; seen=1 }
+    lang=="js" && /^# pass [0-9]+$/ { n=$3; seen=1 }
+    lang=="elixir" && /^[0-9]+ tests?, [0-9]+ failures?/ {
+      n=$1; for (i=3; i<=NF; i+=2) n-=$i; seen=1
+    }
+    END { if (seen && n>=0) print n; else print "null" }
+  ' "$scratch/test.log")
+  return "$rc"
+}
 log() { echo "proven-coverage-collect: $*" >&2; }
 
 # sidecar REPORT ROLE TOOL TOOL_VERSION
 sidecar() {
   local report=$1 role=$2 tool=$3 ver=$4
+  # Convert source paths while the checkout location is known. The judge
+  # rejects external paths and resolves every measured source at the subject SHA.
+  if [[ $tool == cargo-llvm-cov ]]; then
+    jq --arg prefix "$repo_root/" --arg root "$project" '
+      def source: if startswith($prefix) then ltrimstr($prefix)
+        elif startswith("/") or $root == "." then . else $root + "/" + . end;
+      walk(if type == "object" and has("filename") then .filename |= source
+           elif type == "object" and has("filenames") then .filenames |= map(source) else . end)
+    ' "$report" > "$scratch/normalized" || finish not_run:output 2
+  else
+    awk -v prefix="$repo_root/" -v root="$project" '
+      /^SF:/ { f=substr($0,4); if (index(f,prefix)==1) f=substr(f,length(prefix)+1);
+               else if (root!="." && f !~ /^\//) f=root "/" f; print "SF:" f; next }
+      { print }
+    ' "$report" > "$scratch/normalized" || finish not_run:output 2
+  fi
+  mv -- "$scratch/normalized" "$report" || finish not_run:output 2
   jq -n --arg repo "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg run "$run_id" \
-    --arg role "$role" --arg tool "$tool" --arg ver "$ver" \
+    --arg role "$role" --arg tool "$tool" --arg ver "$ver" --arg root "$project" \
+    --argjson tests "$test_count" --argjson exit_code "$rc" --arg sha "$(sha256sum "$report" | cut -d' ' -f1)" \
     '{schema: "hypatia.proven-coverage.report-meta/1", repo: $repo, commit: $commit,
-      run_id: $run, role: $role, tool: $tool, tool_version: $ver}' > "$report.meta.json"
+      run_id: $run, role: $role, tool: $tool, tool_version: $ver, root: $root, tests: $tests, exit_code: $exit_code, sha256: $sha}' > "$report.meta.json" || finish not_run:output 2
 }
 # row LANGUAGE STATUS RAW PROVEN REASON  (RAW/PROVEN: report path or empty)
 row() {
   local lang=$1 status=$2 raw=$3 proven=$4 why=$5
-  jq -cn --arg l "$lang" --arg s "$status" --arg r "$raw" --arg p "$proven" --arg why "$why" \
-  '{language: $l, status: $s, raw: (if $r == "" then null else $r end),
-    proven: (if $p == "" then null else $p end), reason: (if $why == "" then null else $why end)}' >> "$rows"; }
+  local raw_meta= proven_meta=
+  if [[ -n $raw ]]; then raw_meta=$(sha256sum < "$repo_root/$raw.meta.json" | cut -d' ' -f1) || finish not_run:output 2; fi
+  if [[ -n $proven ]]; then proven_meta=$(sha256sum < "$repo_root/$proven.meta.json" | cut -d' ' -f1) || finish not_run:output 2; fi
+  jq -cn --arg rm "$raw_meta" --arg pm "$proven_meta" --arg l "$lang" --arg s "$status" --arg r "$raw" --arg p "$proven" --arg why "$why" --arg root "$project" \
+  '{language: $l, root: $root, raw_meta_sha256: $rm, proven_meta_sha256: $pm, status: $s, raw: (if $r == "" then null else $r end),
+    proven: (if $p == "" then null else $p end), reason: (if $why == "" then null else $why end)}' >> "$rows" || finish not_run:output 2; }
 
 reasons=
 note() { local why=$1; reasons+="${reasons:+; }$why"; }
@@ -110,15 +150,15 @@ collect_rust() {
   ver=$(cargo llvm-cov --version | awk '{print $2}')
   [[ -f $workspace/Cargo.lock ]] && args+=(--locked)
   [[ $tc == nightly* ]] && args+=(--branch)
-  rc=0; (cd "$workspace" && cargo llvm-cov "${args[@]}" --output-path "$cov/raw/llvm.json") >&2 || rc=$?
+  rc=0; run_tests rust cargo llvm-cov "${args[@]}" --output-path "$cov/raw/llvm.json" || rc=$?
   if [[ $rc == 0 && -s $cov/raw/llvm.json ]] && jq -e . "$cov/raw/llvm.json" >/dev/null 2>&1; then
-    raw=.proven-coverage/raw/llvm.json; sidecar "$cov/raw/llvm.json" raw cargo-llvm-cov "$ver"
+    raw=$relative/raw/llvm.json; sidecar "$cov/raw/llvm.json" raw cargo-llvm-cov "$ver"
   else rm -f "$cov/raw/llvm.json"; note "raw run exited $rc (build or test failure)"; fi
-  rc=0; (cd "$workspace" && cargo llvm-cov "${args[@]}" --output-path "$cov/proven/llvm.json" -- "$filter") >&2 || rc=$?
+  rc=0; run_tests rust cargo llvm-cov "${args[@]}" --output-path "$cov/proven/llvm.json" -- "$filter" || rc=$?
   if [[ $rc == 0 && -s $cov/proven/llvm.json ]] && jq -e . "$cov/proven/llvm.json" >/dev/null 2>&1; then
-    proven=.proven-coverage/proven/llvm.json; sidecar "$cov/proven/llvm.json" proven cargo-llvm-cov "$ver"
+    proven=$relative/proven/llvm.json; sidecar "$cov/proven/llvm.json" proven cargo-llvm-cov "$ver"
   else rm -f "$cov/proven/llvm.json"; note "proven run (filter $filter) exited $rc"; fi
-  row rust "$([[ -n $raw && -n $proven ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
+  row rust "$([[ -n $raw && -n $proven && -z $reasons ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
 }
 
 collect_elixir() {
@@ -135,18 +175,18 @@ collect_elixir() {
     # A stale export from an earlier run must never be converted: delete it first,
     # and convert only a file this invocation created.
     rm -f -- "$workspace/cover/$run.coverdata"
-    rc=0; (cd "$workspace" && MIX_ENV=test mix test --cover "${only[@]}" --export-coverage "$run") >&2 || rc=$?
+    rc=0; run_tests elixir env MIX_ENV=test mix test --cover "${only[@]}" --export-coverage "$run" || rc=$?
     if [[ -s $workspace/cover/$run.coverdata ]]; then
       if (cd "$workspace" && MIX_ENV=test mix run --no-start "$conv" "cover/$run.coverdata" "$cov/$run/elixir.lcov") >&2 &&
          grep -q '^SF:' "$cov/$run/elixir.lcov"; then
         sidecar "$cov/$run/elixir.lcov" "$run" erlang-cover "$ver"
-        out=.proven-coverage/$run/elixir.lcov
+        out=$relative/$run/elixir.lcov
         [[ $rc == 0 ]] || note "$run: mix test exited $rc (report kept)"
       else note "$run: conversion to LCOV failed"; fi
     else note "$run: no fresh coverdata (mix test exited $rc)"; fi
     if [[ $run == raw ]]; then raw=$out; else proven=$out; fi
   done
-  row elixir "$([[ -n $raw && -n $proven ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
+  row elixir "$([[ -n $raw && -n $proven && -z $reasons ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
 }
 
 collect_js() {
@@ -159,41 +199,52 @@ collect_js() {
     local tmp; tmp=$(mktemp -d); out=
     set -f
     # shellcheck disable=SC2086
-    rc=0; (cd "$workspace" && npx --yes "c8@$c8_version" --reporter=lcovonly --report-dir="$tmp/report" \
-      --temp-directory="$tmp/v8" node --test $globs) >&2 || rc=$?
+    rc=0; run_tests js npx --yes "c8@$c8_version" --reporter=lcovonly --report-dir="$tmp/report" \
+      --temp-directory="$tmp/v8" node --test --test-reporter=tap $globs || rc=$?
     set +f
     if [[ -s $tmp/report/lcov.info ]] && grep -q '^SF:' "$tmp/report/lcov.info"; then
       cp "$tmp/report/lcov.info" "$cov/$run/js.lcov"; sidecar "$cov/$run/js.lcov" "$run" c8 "$c8_version"
-      out=.proven-coverage/$run/js.lcov
+      out=$relative/$run/js.lcov
       [[ $rc == 0 ]] || note "$run: node --test exited $rc (report kept)"
     else note "$run: no report (node --test $globs exited $rc)"; fi
     rm -rf -- "$tmp"
     if [[ $run == raw ]]; then raw=$out; else proven=$out; fi
   done
-  row js "$([[ -n $raw && -n $proven ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
+  row js "$([[ -n $raw && -n $proven && -z $reasons ]] && echo collected || echo partial)" "$raw" "$proven" "$reasons"
 }
 
-has_rust && collect_rust
-has_elixir && collect_elixir
-has_js && collect_js
+workloads=()
+if [[ -n $plan ]]; then mapfile -t workloads <<<"$plan"; fi
+for workload in "${workloads[@]}"; do
+    IFS=$'\t' read -r language project <<<"$workload"
+    workspace=$repo_root
+    if [[ $project != . ]]; then workspace+=/$project; fi
+    relative=.proven-coverage
+    if [[ $project != . ]]; then relative+=/projects/$language/$(printf %s "$project" | sha256sum | cut -d' ' -f1); fi
+    cov=$repo_root/$relative
+    mkdir -p "$cov/raw" "$cov/proven" || finish not_run:output 2
+    "collect_$language" </dev/null
+done
+[[ $(wc -l < "$rows") -eq ${#workloads[@]} ]] || finish not_run:denominator 2
+cov=$artifact_root
 
 # Summary. No percentages: Hypatia judges.
 {
   if [[ ! -s $rows ]]; then
     echo "### Proven coverage collector"; echo
-    echo "Nothing to collect: no Cargo.toml, mix.exs or package.json at the repository root."
+    echo "Nothing to collect: no Cargo.toml, mix.exs or package.json in the configured project set."
   else
     echo "### Proven coverage collector (shadow: collected, not judged)"; echo
     echo "| Language | Raw report | Proven report | Why missing |"
     echo "|---|---|---|---|"
-    jq -r '[.language, (if .raw then "yes" else "no" end), (if .proven then "yes" else "no" end),
+    jq -r '[(if .root == "." then .language else (.language + " @ " + .root) end), (if .raw then "yes" else "no" end), (if .proven then "yes" else "no" end),
             (.reason // "" | gsub("\\|"; "/"))] | "| " + join(" | ") + " |"' "$rows"
     echo; echo "Hypatia judges these reports (\`mix hypatia.coverage.report\`)."
   fi
 } > "$cov/summary.md"
 jq -s --arg repo "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg run "$run_id" --arg v "$version" \
   '{schema: "proven-cicd/coverage-collect-report/v1", artifact: "proven-coverage-collect", content_version: $v,
-    repo: $repo, commit: $commit, run_id: $run, languages: .}' "$rows" > "$cov/collect-report.json"
+    repo: $repo, commit: $commit, run_id: $run, workload_count: length, languages: .}' "$rows" > "$cov/collect-report.json" || finish not_run:output 2
 cat "$cov/summary.md"
 [[ -z ${GITHUB_STEP_SUMMARY:-} ]] || cat "$cov/summary.md" >> "$GITHUB_STEP_SUMMARY" || true
 

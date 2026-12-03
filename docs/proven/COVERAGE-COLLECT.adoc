@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: CC-BY-SA-4.0
 = Proven coverage collector
 
-Artifact: `proven-coverage-collect@0.1.1`. Status: shadow only.
+Artifact: `proven-coverage-collect@0.2.0`. Status: shadow only.
 
 This is the third increment of Hypatia's proven-coverage design
 (`hypatia/docs/design/proven-coverage.adoc`, sections 3.1, 4, 6 and 8.4). It
@@ -95,10 +95,36 @@ writes the stamp. A consumer sets these `proven-cicd:local-next` values:
 The body is hashed. An edit to it is drift, and the applier reports a copy
 whose stamp is older than `proven/manifest.json` as BEHIND.
 
+== Multiple project roots and independent judgement
+
+Put a JSON array in `.proven/coverage-projects.json` and pin the SHA-256 of its
+bytes in `PROVEN_COV_PROJECTS_SHA256` in the installed workflow. Each entry
+names one language and a canonical repository-relative directory, for example
+`[{"language":"elixir","root":"opsm_ex"},{"language":"rust","root":"services/oikos"}]`.
+Use `.` for the root. The driver verifies the pin and each manifest before
+running tools. An empty list measures zero workloads. The collection report
+enumerates the denominator and binds each report to its sidecar by digest.
+
+An independent evaluator can run
+`node scripts/coverage-judge.mjs CHECKOUT POLICY REPO SHA RUN_ID ADMITTED_SUMMARY_SHA256`.
+POLICY is a separately reviewed JSON array. Each project lists its exact
+repository-relative source filenames, and integer line-coverage targets for
+raw and proven runs. For example,
+`[{"language":"js","root":".","sources":["lib/calc.js"],"raw":80,"proven":60}]`.
+Use `"proven":null` only when this evidence tier is inapplicable by policy.
+The judge verifies the digest chain, subject, run, positive executed test count,
+successful process exit, tracked source files and measured line denominator.
+It exits nonzero on a missing, malformed or below-target observation.
+
+The admission digest must come from an independently authenticated execution
+that isolates collection from consumer code. A checksum copied from the same
+download establishes no such origin. The stamped shadow workflow alone cannot
+supply admission for an enforcing ruleset. Its raw and filtered test selections
+do not certify that a proof checker ran.
+
 == Limits
 
-* Only the repository root is detected. A workspace with sub-projects is not
-  walked.
+* Without a project list the collector measures manifests at the repository root.
 * JavaScript branch ids are not stable between runs (design section 4.4). Hypatia
   judges JS on lines.
 * It runs one job on one runner, because upload-artifact cannot append to one

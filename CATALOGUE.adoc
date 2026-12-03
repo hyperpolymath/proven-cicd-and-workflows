@@ -174,7 +174,7 @@ link:catalogue/clades/observatory.adoc[Explore this clade — 8 capabilities]
 |link:actions/tests-benches-check/action.yml[Test & benchmark evidence observatory] |advisory |advisory |Observe a validated Proven-Tests schema-v2 report and derived test-cell counts; otherwise report not_assessed.
 |link:actions/trust-humans-check/action.yml[Human trust declarations] |advisory |advisory |Inspect trust.txt/humans.txt and association conventions.
 |link:actions/www-compliance-check/action.yml[Web & well-known conventions] |advisory |advisory |Inspect website and well-known/resource conventions.
-|link:templates/proven-coverage-collect.yml[Proven coverage collector] |advisory |advisory |Stamped workflow that collects raw and proven coverage reports (Rust, Elixir, JavaScript) with report-meta sidecars and uploads them as one artifact for Hypatia to judge.
+|link:templates/proven-coverage-collect.yml[Proven coverage collector] |advisory |advisory |Collects raw and proven coverage for pinned project roots in Rust, Elixir and JavaScript. Report sidecars record test counts, exit codes, source revision and content digests.
 |===
 
 [[frontier]]
