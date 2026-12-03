@@ -220,6 +220,36 @@ else
 fi
 chmod 755 "$FIX/locked"
 
+# New library formats must never disappear into not_applicable.
+for manifest in proof.agda-lib _CoqProject ROOT; do
+  FIX="$WORK/project-$manifest"; mkdir -p "$FIX"
+  printf 'session Fixture = Pure +\n' > "$FIX/$manifest"
+  run_check "$ROOT/actions/proof-runner-check/check.sh" "$FIX" "$NOBIN"
+  assert_not_run "$manifest"
+done
+
+# Exercise Agda's own declared module selection with a real compiler where
+# available. The same library is then made false at a named source location.
+if command -v agda >/dev/null && agda --help | grep -F -- '--build-library' >/dev/null; then
+  FIX="$WORK/agda-library"; mkdir -p "$FIX/src"
+  printf 'name: fixture\ninclude: src\n' > "$FIX/fixture.agda-lib"
+  cat > "$FIX/src/Control.agda" <<'AGDA'
+module Control where
+open import Agda.Builtin.Nat
+open import Agda.Builtin.Equality
+witness : zero ≡ zero
+witness = refl
+AGDA
+  if PROOF_RUNNER_WORKDIR="$FIX" bash "$ROOT/actions/proof-runner-check/check.sh" > "$OUT" 2>&1 &&
+     grep -qx 'proof-runner-check status=passed' "$OUT"; then ok 'Agda built the positive library'
+  else bad 'Agda positive library'; cat "$OUT"; fi
+  sed -i 's/zero ≡ zero/zero ≡ suc zero/' "$FIX/src/Control.agda"
+  rc=0; PROOF_RUNNER_WORKDIR="$FIX" bash "$ROOT/actions/proof-runner-check/check.sh" > "$OUT" 2>&1 || rc=$?
+  if [[ $rc == 1 ]] && grep -q 'Control.agda:5' "$OUT" && grep -qx 'proof-runner-check status=failed' "$OUT"; then
+    ok 'Agda rejected the false witness on its source line'
+  else bad 'Agda negative library'; cat "$OUT"; fi
+else echo 'NOT RUN: real Agda library controls require agda --build-library'; fi
+
 # --- the fixed gates must not be back in the estate audit -----------------------
 # main-estate-audit installs none of these tools; a step there would be
 # red estate-wide (exit 2) or, before this fix, green for nothing.
