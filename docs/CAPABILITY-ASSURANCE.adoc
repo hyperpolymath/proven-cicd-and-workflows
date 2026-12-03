@@ -334,11 +334,11 @@ test.sh runs the real pinned TLC v1.7.4 on Java 21 against planted defects, an A
 
 *Consumer proof:* no receipt indexed here.
 
-=== Idris2 & Lean proof runner
+=== Standalone project proof runner
 
 *tool-dependent · proof-executor · controls-linked*
 
-*Claim:* Run applicable Idris2 project typechecks and Lean lake builds.
+*Claim:* Discover and build Idris2, Lean, Agda, Coq/Rocq and Isabelle projects with their native tools.
 
 *Prerequisites / boundary:* Not in default audit; a present project without its tool reports not_run, not success.
 
@@ -366,7 +366,7 @@ Test source linked, not a claim that it was freshly executed or provides complet
 
 *enforcing · policy-gate · not-assessed*
 
-*Claim:* Scan Zig files for direct std.fs/std.io usage prohibited by estate adapter policy.
+*Claim:* Scan selected Zig sources for direct filesystem and I/O namespace use. Permit the bounded fixedBufferStream constructor.
 
 *Prerequisites / boundary:* Pattern check, not a Zig compiler invocation or proof of adapter correctness.
 
@@ -510,7 +510,7 @@ No independent assurance verdict; retain the catalogue limitation.
 
 *advisory · advisory · advisory-only*
 
-*Claim:* Stamped workflow that collects raw and proven coverage reports (Rust, Elixir, JavaScript) with report-meta sidecars and uploads them as one artifact for Hypatia to judge.
+*Claim:* Collects raw and proven coverage for pinned project roots in Rust, Elixir and JavaScript. Report sidecars record test counts, exit codes, source revision and content digests.
 
 *Prerequisites / boundary:* Shadow only: it collects and never judges a coverage number or fails on one. A language it cannot measure is reported, not failed. No ruleset is changed. Hypatia judges.
 

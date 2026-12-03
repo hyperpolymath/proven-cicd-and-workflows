@@ -7,12 +7,32 @@ import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
 
 function requireThat(condition, reason) {
-  if (!condition) throw Error(reason);
+  if (!condition) throw new Error(reason);
 }
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 const integer = value => Number.isSafeInteger(value) && value >= 0;
 const canonical = file => typeof file === 'string' && !path.isAbsolute(file) &&
   file.split('/').every(part => part !== '' && part !== '.' && part !== '..' && !/[\x00-\x1f\\]/.test(part));
+
+function readLcov(bytes, add) {
+  let file = null, lines = new Map();
+  for (const line of bytes.toString().split(/\r?\n/)) {
+    if (line.startsWith('SF:')) {
+      requireThat(file === null, 'unterminated LCOV record');
+      file = line.slice(3);
+    } else if (line.startsWith('DA:')) {
+      const m = /^DA:([1-9]\d*),(\d+)(?:,[^,]+)?$/.exec(line);
+      requireThat(file !== null && m && integer(+m[1]) && integer(+m[2]) && !lines.has(+m[1]), 'invalid LCOV line');
+      lines.set(+m[1], +m[2]);
+    } else if (line === 'end_of_record') {
+      let last = 0;
+      for (const number of lines.keys()) last = Math.max(last, number);
+      add(file, lines.size, [...lines.values()].filter(n => n > 0).length, last);
+      file = null; lines = new Map();
+    }
+  }
+  requireThat(file === null, 'incomplete LCOV record');
+}
 
 function linesByFile(bytes, language) {
   const files = new Map();
@@ -26,25 +46,24 @@ function linesByFile(bytes, language) {
     requireThat(llvm.type === 'llvm.coverage.json.export' && llvm.data.length === 1, 'expected LLVM coverage export');
     for (const file of llvm.data[0].files) add(file.filename, file.summary.lines.count, file.summary.lines.covered);
   } else {
-    let file = null, lines = new Map();
-    for (const line of bytes.toString().split(/\r?\n/)) {
-      if (line.startsWith('SF:')) {
-        requireThat(file === null, 'unterminated LCOV record');
-        file = line.slice(3);
-      } else if (line.startsWith('DA:')) {
-        const m = /^DA:([1-9][0-9]*),([0-9]+)(?:,[^,]+)?$/.exec(line);
-        requireThat(file !== null && m && integer(+m[1]) && integer(+m[2]) && !lines.has(+m[1]), 'invalid LCOV line');
-        lines.set(+m[1], +m[2]);
-      } else if (line === 'end_of_record') {
-        let last = 0;
-        for (const number of lines.keys()) last = Math.max(last, number);
-        add(file, lines.size, [...lines.values()].filter(n => n > 0).length, last);
-        file = null; lines = new Map();
-      }
-    }
-    requireThat(file === null, 'incomplete LCOV record');
+    readLcov(bytes, add);
   }
   return files;
+}
+
+function sourceTotals(workspace, commit, sources, files, id) {
+  requireThat(files.size === sources.length, 'source denominator mismatch for ' + id);
+  let lines = 0, hit = 0;
+  for (const source of sources) {
+    requireThat(files.has(source), 'unmeasured source ' + source);
+    const entry = execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', workspace, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', source]).toString();
+    requireThat(/^100(644|755) blob /.test(entry), 'source is absent from subject: ' + source);
+    const blob = execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', workspace, 'cat-file', 'blob', commit + ':' + source], {maxBuffer: 64 * 1024 * 1024});
+    const physicalLines = blob.toString().split('\n').length - (blob.at(-1) === 10 ? 1 : 0);
+    requireThat(files.get(source).last <= physicalLines, 'coverage extends beyond committed source ' + source);
+    lines += files.get(source).lines; hit += files.get(source).hit;
+  }
+  return {lines, hit};
 }
 
 function judge([checkout, policyFile, repo, commit, run, admittedDigest]) {
@@ -90,17 +109,7 @@ function judge([checkout, policyFile, repo, commit, run, admittedDigest]) {
         meta.tool_version !== 'unknown' && meta.exit_code === 0 && integer(meta.tests) && meta.tests > 0,
         'missing executed evidence for ' + id + ' ' + role);
       const files = linesByFile(read(row[role], meta.sha256), language);
-      requireThat(files.size === sources.length, 'source denominator mismatch for ' + id);
-      let lines = 0, hit = 0;
-      for (const source of sources) {
-        requireThat(files.has(source), 'unmeasured source ' + source);
-        const entry = execFileSync('git', ['-C', workspace, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', source]).toString();
-        requireThat(/^100(644|755) blob /.test(entry), 'source is absent from subject: ' + source);
-        const blob = execFileSync('git', ['-C', workspace, 'cat-file', 'blob', commit + ':' + source], {maxBuffer: 64 * 1024 * 1024});
-        const physicalLines = blob.toString().split('\n').length - (blob.at(-1) === 10 ? 1 : 0);
-        requireThat(files.get(source).last <= physicalLines, 'coverage extends beyond committed source ' + source);
-        lines += files.get(source).lines; hit += files.get(source).hit;
-      }
+      const {lines, hit} = sourceTotals(workspace, commit, sources, files, id);
       requireThat(Number.isSafeInteger(100 * lines) && hit * 100 >= threshold * lines, 'below target: ' + id + ' ' + role);
       results.push({language, root, role, tests: meta.tests, hit, lines, threshold});
     }

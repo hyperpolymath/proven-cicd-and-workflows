@@ -55,6 +55,7 @@ while IFS= read -rd '' project; do
     *.agda-lib) tool=agda ;;
     _CoqProject) tool=coq_makefile; command -v rocq >/dev/null && tool=rocq ;;
     ROOT) tool=isabelle ;;
+    *) discovery_error ;;
   esac
   projects+=("$project"); tools+=("$tool"); rundirs+=("${project%/*}")
 done < "$scratch/projects"
@@ -77,7 +78,8 @@ if [ "${#missing[@]}" -gt 0 ]; then
 fi
 
 check_agda() (
-  cd "$1" || exit 1
+  local project_dir=$1
+  cd "$project_dir" || exit 1
   # Let Agda interpret the library's include roots and dependencies. Tests
   # outside those roots may deliberately contain uninhabited propositions.
   rc=0; agda --safe --ignore-interfaces -v 1 --build-library > "$scratch/agda.log" 2>&1 || rc=$?
@@ -86,13 +88,14 @@ check_agda() (
     { echo 'Agda did not successfully check a library module' >&2; exit 1; }
 )
 check_coq() (
-  cd "$1" || exit 1
+  local project_dir=$1 compiler=$2
+  cd "$project_dir" || exit 1
   # coq_makefile requires its output in the current directory. Never
   # overwrite a project makefile, even when users build concurrently.
   mf=$(mktemp .proof-runner.XXXXXXXX) || exit 1
   trap 'rm -f -- "$mf" "$mf.conf" ".$mf.d"' EXIT
   local generator=(coq_makefile)
-  [[ $2 != rocq ]] || generator=(rocq makefile)
+  [[ $compiler != rocq ]] || generator=(rocq makefile)
   "${generator[@]}" -f _CoqProject -o "$mf" || exit 1
   sources=$("${generator[@]}" -sources-of -f _CoqProject) || exit 1
   grep -Eq '\.v([[:space:]]|$)' <<<"$sources" ||

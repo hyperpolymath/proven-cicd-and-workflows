@@ -94,8 +94,19 @@ run_tests() {
   test_count=$(LC_ALL=C awk -v lang="$lang" '
     lang=="rust" && /^test result: ok\. [0-9]+ passed;/ { n += $4; seen=1 }
     lang=="js" && /^# pass [0-9]+$/ { n=$3; seen=1 }
-    lang=="elixir" && /^[0-9]+ tests?, [0-9]+ failures?/ {
-      n=$1; for (i=3; i<=NF; i+=2) n-=$i; seen=1
+    # Mix 1.19 emits separate doctest/property/test populations. Its
+    # parenthesized excluded count is already outside the selected total.
+    lang=="elixir" && /^[0-9]+ (doctests?|property|properties|tests?)[, ]/ && /[0-9]+ failures?/ {
+      sub(/ \([0-9]+ excluded\)$/, "")
+      gsub(/,/, "")
+      total=0; omitted=0; valid=(NF % 2 == 0)
+      for (i=1; i<=NF; i+=2) {
+        if ($i !~ /^[0-9]+$/) valid=0
+        else if ($(i+1) ~ /^(tests?|doctests?|property|properties)$/) total+=$i
+        else if ($(i+1) ~ /^(failures?|skipped|excluded|invalid)$/) omitted+=$i
+        else valid=0
+      }
+      if (valid) { n=total-omitted; seen=1 } else seen=0
     }
     END { if (seen && n>=0) print n; else print "null" }
   ' "$scratch/test.log")

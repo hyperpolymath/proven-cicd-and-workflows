@@ -286,8 +286,8 @@
       "clade": "proof",
       "status": "tool-dependent",
       "nature": "proof-executor",
-      "title": "Idris2 & Lean proof runner",
-      "summary": "Run applicable Idris2 project typechecks and Lean lake builds.",
+      "title": "Standalone project proof runner",
+      "summary": "Discover and build Idris2, Lean, Agda, Coq/Rocq and Isabelle projects with their native tools.",
       "limitations": "Not in default audit; a present project without its tool reports not_run, not success.",
       "path": "actions/proof-runner-check/action.yml"
     },
@@ -307,7 +307,7 @@
       "status": "enforcing",
       "nature": "policy-gate",
       "title": "Zig adapter source policy",
-      "summary": "Scan Zig files for direct std.fs/std.io usage prohibited by estate adapter policy.",
+      "summary": "Scan selected Zig sources for direct filesystem and I/O namespace use. Permit the bounded fixedBufferStream constructor.",
       "limitations": "Pattern check, not a Zig compiler invocation or proof of adapter correctness.",
       "path": "actions/zig-unified-api-adapter-check/action.yml"
     },
