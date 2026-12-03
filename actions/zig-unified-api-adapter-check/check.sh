@@ -34,18 +34,61 @@ if [[ ${#selected[@]} == 0 ]]; then
 fi
 for source in "${selected[@]}"; do
     [[ -f "$source" ]] || fail "missing tracked source: $source"
-    # Mask only a call to the bounded constructor. Inspect the rest of the
-    # same expression too: its argument can itself perform external I/O.
+    # Token policy adapted from stateful-artefacts' reviewed issue #42 fixture.
     awk '
-        {
-            code = $0
-            gsub(/std[[:blank:]]*\.[[:blank:]]*io[[:blank:]]*\.[[:blank:]]*fixedBufferStream[[:blank:]]*\(/, "(", code)
-            if (code ~ /std[[:blank:]]*\.[[:blank:]]*(fs|io)/) {
-                print FILENAME ":" FNR ":" $0
-                bad = 1
+        function reject() {
+            printf "%s:%d: external or unclassified std.fs/std.io use\n", FILENAME, start
+            failed = 1
+            state = 0
+        }
+        function token(t) {
+            if (state == 0) {
+                if (t == "std") { state = 1; start = NR }
+            } else if (state == 1) {
+                state = (t == "." ? 2 : 0)
+            } else if (state == 2) {
+                if (t == "fs") reject()
+                else state = (t == "io" || t == "Io" ? 3 : 0)
+            } else if (state == 3) {
+                if (t == ".") state = 4
+                else reject()
+            } else if (state == 4) {
+                if (t == "fixedBufferStream") state = 5
+                else reject()
+            } else {
+                if (t == "(") state = 0
+                else reject()
             }
         }
-        END { if (bad) exit 1 }
-    ' "$source" || fail "cannot certify $source against the Zig FFI direct I/O policy"
+        {
+            # Zig multiline-string lines start with two backslashes.
+            if ($0 ~ /^[[:space:]]*\\\\/) next
+            word = ""
+            quote = ""
+            escaped = 0
+            for (i = 1; i <= length($0); i++) {
+                c = substr($0, i, 1)
+                if (quote != "") {
+                    if (escaped) escaped = 0
+                    else if (c == "\\") escaped = 1
+                    else if (c == quote) quote = ""
+                    continue
+                }
+                if (c ~ /[A-Za-z0-9_]/) { word = word c; continue }
+                if (word != "") { token(word); word = "" }
+                if (c == "/" && substr($0, i + 1, 1) == "/") break
+                if (c == "\"" || c == sprintf("%c", 39)) {
+                    quote = c
+                    # A string is not a namespace member or a function call.
+                    token("string")
+                } else if (c !~ /[[:space:]]/) token(c)
+            }
+            if (word != "") token(word)
+        }
+        END {
+            if (state >= 3) reject()
+            exit failed
+        }
+    ' "./$source" || fail "cannot certify $source against the Zig FFI direct I/O policy"
 done
 echo "Zig FFI lexical policy: checked ${#selected[@]} source files"
