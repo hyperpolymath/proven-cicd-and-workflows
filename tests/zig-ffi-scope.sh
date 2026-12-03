@@ -7,7 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 cd "$tmp"
 git init -q
 mkdir -p ffi tools
-printf 'pub fn pure() void {}\n' > ffi/api.zig
+printf 'var stream = std.io.fixedBufferStream(out);\n' > ffi/api.zig
 printf 'const file = std.fs.cwd();\n' > tools/main.zig
 git add .
 FFI_PATHS=ffi bash "$check"
@@ -18,6 +18,11 @@ reject ':!tools'
 reject '../ffi'
 printf 'const file = std.fs.cwd();\n' > ffi/api.zig
 reject ffi
+for statement in 'std.io.fixedBufferStreamOther(out)' 'std.io.getStdOut()' \
+    'std.io.fixedBufferStream(std.fs.cwd())' 'std.io.fixedBufferStream(out); std.io.getStdOut()'; do
+    printf '%s\n' "$statement" > ffi/api.zig
+    reject ffi
+done
 printf 'pub fn pure() void {}\n' > ffi/api.zig
 rm ffi/api.zig
 reject ffi

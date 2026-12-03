@@ -76,7 +76,7 @@ fi
 
 # Build a private GnuPG home holding only the trusted keys, each given
 # ultimate owner trust, and print its path. If a key file cannot be imported
-# the home is left empty, so nothing is trusted — the runner's own keyring is
+# verification stops. The runner's own keyring is
 # never consulted. Prints nothing only if gpg is absent.
 make_trusted_gnupg_home() {
   local home key_file
@@ -88,10 +88,7 @@ make_trusted_gnupg_home() {
       || ! gpg --batch --quiet --homedir "$home" --import "$key_file" >/dev/null 2>&1; then
       echo "::warning::Trusted PGP key file could not be imported: $key_file" >&2
       rm -rf -- "$home"
-      home=$(mktemp -d)
-      chmod 700 "$home"
-      printf '%s\n' "$home"
-      return 0
+      return 1
     fi
   done
   gpg --batch --homedir "$home" --with-colons --fingerprint 2>/dev/null \
@@ -130,6 +127,23 @@ if git -C "$root" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
     primary_fpr=${sig_rest%%$'\t'*}
     signer=${sig_rest#*$'\t'}
   fi
+  if [[ "$signature" == E && -n "$gnupg_home" ]]; then
+    aff_commit=$(git -C "$root" log -1 --format='%H' -- "$aff_file")
+    status_records=$("${git_verify[@]}" verify-commit --raw "$aff_commit" 2>&1 || true)
+    # GPG emits ERRSIG reason 9 and NO_PUBKEY for the same key. Accept
+    # only this diagnostic sequence. A mixed or unfamiliar error stays E.
+    if awk '
+      $1 != "[GNUPG:]" { next }
+      $2 == "NEWSIG" || $2 == "KEY_CONSIDERED" { next }
+      $2 == "ERRSIG" && $8 == 9 { err = $3; errors++; next }
+      $2 == "NO_PUBKEY" { missing = $3; misses++; next }
+      $2 == "FAILURE" && $3 == "gpg-exit" { next }
+      { bad = 1 }
+      END { exit !(errors == 1 && misses == 1 && err == missing && !bad) }
+    ' <<<"$status_records"; then
+      signature=K
+    fi
+  fi
   last_update_ts=$(git -C "$root" log -1 --format='%at' -- "$aff_file" 2>/dev/null || true)
   # In a shallow clone the boundary commit appears to add every file, so the
   # commit found above may only be the boundary, not the affirmation commit.
@@ -153,6 +167,7 @@ case "$signature" in
      fi
      ;;
   U) echo "::notice::Affirmation commit has a valid signature from an untrusted or locally unknown key${signer:+: $signer}." ;;
+  K) echo "::notice::Affirmation commit signature unverified: public key unavailable." ;;
   B|R|E) echo "::error::Affirmation commit signature is bad, revoked, or failed verification."; exit 1 ;;
   *) echo "::notice::Affirmation commit signature could not be verified from the available Git history." ;;
 esac

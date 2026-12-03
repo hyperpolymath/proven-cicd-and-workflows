@@ -34,11 +34,18 @@ if [[ ${#selected[@]} == 0 ]]; then
 fi
 for source in "${selected[@]}"; do
     [[ -f "$source" ]] || fail "missing tracked source: $source"
-    if grep -nE 'std\.fs|std\.io' -- "$source"; then
-        fail "Zig FFI source $source uses prohibited direct std.fs/std.io"
-    else
-        result=$?
-        [[ $result == 1 ]] || fail "cannot scan $source (grep exit $result)"
-    fi
+    # Mask only a call to the bounded constructor. Inspect the rest of the
+    # same expression too: its argument can itself perform external I/O.
+    awk '
+        {
+            code = $0
+            gsub(/std[[:blank:]]*\.[[:blank:]]*io[[:blank:]]*\.[[:blank:]]*fixedBufferStream[[:blank:]]*\(/, "(", code)
+            if (code ~ /std[[:blank:]]*\.[[:blank:]]*(fs|io)/) {
+                print FILENAME ":" FNR ":" $0
+                bad = 1
+            }
+        }
+        END { if (bad) exit 1 }
+    ' "$source" || fail "cannot certify $source against the Zig FFI direct I/O policy"
 done
 echo "Zig FFI lexical policy: checked ${#selected[@]} source files"

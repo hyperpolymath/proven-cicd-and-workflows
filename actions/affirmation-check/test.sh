@@ -109,8 +109,10 @@ if command -v gpg >/dev/null 2>&1; then
   fi
 
   # The runner's own keyring trusts the fixture key here; it must not count.
-  if run_check "$pgp_repo" GNUPGHOME="$signer_home"; then
-    echo "PGP signature from an unsupplied key unexpectedly passed" >&2
+  run_check "$pgp_repo" GNUPGHOME="$signer_home"
+  grep -q 'signature unverified: public key unavailable' "$fixture/out"
+  if grep -q 'verified with a trusted key' "$fixture/out"; then
+    echo 'unknown key was trusted' >&2
     exit 1
   fi
 
@@ -140,6 +142,17 @@ if command -v gpg >/dev/null 2>&1; then
     echo "missing trusted key file failed for the wrong reason" >&2
     exit 1
   fi
+
+  # GnuPG writes a revocation certificate on key creation. Revoke the
+  # same key and verify the unchanged signed object with the updated key.
+  sed 's/^:-----BEGIN/-----BEGIN/' "$signer_home"/openpgp-revocs.d/*.rev \
+    | GNUPGHOME="$signer_home" gpg --batch --import >/dev/null 2>&1
+  GNUPGHOME="$signer_home" gpg --armor --export > "$fixture/revoked.asc"
+  if run_check "$pgp_repo" AFFIRMATION_TRUSTED_GPG_KEYS="$fixture/revoked.asc"; then
+    echo 'revoked signing key unexpectedly passed' >&2
+    exit 1
+  fi
+  grep -q 'signature is bad, revoked' "$fixture/out"
 
   # A key that merely calls itself GitHub is not GitHub's key.
   impostor_home=$fixture/impostor-gnupg
