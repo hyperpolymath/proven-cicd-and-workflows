@@ -95,12 +95,24 @@ jobs:
     name: governance
     runs-on: ubuntu-24.04
     steps:
+      - &suite-coordinate
+        name: Resolve the workflow revision from GitHub's job context
+        id: coordinate
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          jq -er '
+            select(.workflow_repository | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) |
+            select(.workflow_sha | test("^[0-9a-f]{40}$")) |
+            "repository=" + .workflow_repository, "sha=" + .workflow_sha
+          ' <<<"$JOB_CONTEXT" >> "$GITHUB_OUTPUT"
       - &suite-checkout
         name: Fetch the defining workflow's gate scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
+          repository: ${{ steps.coordinate.outputs.repository }}
+          ref: ${{ steps.coordinate.outputs.sha }}
           persist-credentials: false
           path: .estate-suite
           sparse-checkout: |
@@ -110,7 +122,7 @@ jobs:
         name: Verify and isolate gate scripts before checking out the subject
         id: suite
         env:
-          EXPECTED_SHA: ${{ job.workflow_sha }}
+          EXPECTED_SHA: ${{ steps.coordinate.outputs.sha }}
         run: |
           set -euo pipefail
           [[ $EXPECTED_SHA =~ ^[0-9a-f]{40}$ && $(git -C .estate-suite rev-parse HEAD) == "$EXPECTED_SHA" ]]
@@ -179,6 +191,7 @@ jobs:
     name: languages
     runs-on: ubuntu-24.04
     steps:
+      - *suite-coordinate
       - *suite-checkout
       - *suite-source
       - id: checkout
