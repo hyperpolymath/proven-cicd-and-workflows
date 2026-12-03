@@ -388,6 +388,15 @@ jobs:
             cat "$acc"; rm -f "$acc"
           }
 
+          status_description() { # <text> -> the text a commit status may carry: prints it, 0 ok, 1 could not be shaped
+            # GitHub's statuses API refuses a description holding a character outside the BMP (an emoji such as
+            # U+1F7E1 in a workflow or job name): HTTP 422 "Description doesn't accept 4-byte Unicode", which
+            # made the gate publish NO VERDICT. Each such character becomes '?' (one for one), by characters
+            # whatever the locale (jq reads UTF-8 itself), then the text is cut to 140 characters with an
+            # ellipsis. An empty text stays empty. Every status goes through post_status, so every writer is covered.
+            jq -rn --arg d "$1" '($d | explode | map(if . > 65535 then 63 else . end) | implode) | if length > 140 then .[0:139] + "…" else . end'
+          }
+
           status_matches() { # <state> <description> -> "same" only if the combined status holds exactly this for $CONTEXT
             local r
             r=$(api_list "repos/$REPO/commits/$HEAD_SHA/status?per_page=100" '.statuses' \
@@ -396,14 +405,15 @@ jobs:
             printf '%s\n' "$r"
           }
 
-          post_status() { # <state> <description, at most 140 characters>: 0 written or skipped, 1 refused, 2 unavailable
-            local rc
-            if [[ $(status_matches "$1" "$2") == same ]]; then
+          post_status() { # <state> <description>: 0 written or skipped, 1 refused, 2 unavailable. The description is shaped here (status_description), so the skip compares what would be written
+            local rc desc
+            desc=$(status_description "$2") || { echo "::error::ci-gate-api: could not shape the status description; NO STATUS WAS WRITTEN" >&2; return 1; }
+            if [[ $(status_matches "$1" "$desc") == same ]]; then
               echo "ci-gate: status already $1 with this description on $HEAD_SHA; write skipped (1000-status cap)"
               return 0
             fi
             api_request POST "repos/$REPO/statuses/$HEAD_SHA" \
-              -f state="$1" -f context="$CONTEXT" -f description="$2" \
+              -f state="$1" -f context="$CONTEXT" -f description="$desc" \
               -f target_url="$SERVER_URL/$REPO/actions/runs/$RUN_ID"
             rc=$?
             # shellcheck disable=SC2034

@@ -39,6 +39,37 @@ fi
 printf '%s\n' '// TODO(#123): tracked implementation debt' > "$fixture/src/main.rs"
 (cd "$fixture" && bash "$checker")
 
+# Heredoc delimiters are a quoting device, not debt: the opener and the bare
+# terminator line must not trip the marker scan (a STUB fixture heredoc did).
+cat > "$fixture/src/fixture.sh" <<'SH'
+cat > "$tmp/fake-cli" <<'STUB'
+echo fake
+STUB
+SH
+(cd "$fixture" && bash "$checker")
+
+# ...but real debt next to a delimiter still fails.
+for case_line in \
+  "cat > x <<'EOF' # TODO: real debt on the opener line" \
+  "# STUB: implement this" \
+  "echo todo # HACK around the parser"; do
+  printf '%s\n' "$case_line" > "$fixture/src/fixture.sh"
+  if (cd "$fixture" && bash "$checker"); then
+    echo "FAIL: real debt was hidden by the heredoc exemption: $case_line" >&2
+    exit 1
+  fi
+done
+
+# A bare marker line is only exempt in shell files; elsewhere it is a marker
+# inside a block comment and must still fail.
+rm "$fixture/src/fixture.sh"
+printf '%s\n' '/*' 'TODO' '*/' > "$fixture/src/block.ts"
+if (cd "$fixture" && bash "$checker"); then
+  echo 'FAIL: bare TODO in a TypeScript block comment was accepted' >&2
+  exit 1
+fi
+rm "$fixture/src/block.ts"
+
 printf '%s\n' 'proof = believe_me value' > "$fixture/src/Safety.idr"
 if (cd "$fixture" && bash "$checker"); then
   echo 'FAIL: proof circumvention was accepted' >&2
