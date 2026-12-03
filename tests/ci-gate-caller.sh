@@ -165,6 +165,25 @@ mk; render; expect "no consumer checker present" 0 "wrote"
 case "$OUT" in *"consumer lock checker"*) bad "mentions a checker that is absent" ;; *) ok "absent checker: nothing reported" ;; esac
 mk; stub 'exit 0'; SHA=zzz render; expect "refusal before write still wins; checker not reached" 1 "40-hex"
 
+echo "== --context: a per-repository commit-status context (e.g. a ruleset that spells it 'CI / gate') =="
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "CI / gate"; expect "render with --context 'CI / gate'" 0 "wrote: .github/workflows/ci-gate.yml"
+F="$C/.github/workflows/ci-gate.yml"
+[ "$(grep -c 'context: "CI / gate"' "$F")" = 2 ] && ok "both calls carry the overridden context" || bad "context override not applied to both calls"
+grep -q 'context: "CI/gate"' "$F" && bad "the default context survived next to the override" || ok "no default context left behind"
+run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "CI / gate"; expect "second render with the same context" 0 "unchanged: .github/workflows/ci-gate.yml"
+check --repo "$REPO"; expect "check accepts an overridden, consistent, valid context (compares against the template rendered with it)" 0 "clean"
+sed -i '0,/context: "CI \/ gate"/s//context: "CI\/gate"/' "$F"; check --repo "$REPO"; expect "the two calls carry different contexts" 1 "DRIFT context-inconsistent"
+sed -i 's#context: "CI/gate"#context: "CI / gate"#' "$F"; check --repo "$REPO"; expect "restored: clean again" 0 "clean"
+sed -i 's#context: "CI / gate"#context: "CI  /  gate"#' "$F"; check --repo "$REPO"; expect "a context with repeated interior spaces" 1 "DRIFT context-invalid"
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C"; echo "# local edit" >> "$C/.github/workflows/ci-gate.yml"
+check --repo "$REPO"; expect "an overridden-context check still catches a hand edit (default context)" 1 "DRIFT caller-differs"
+for bad_ctx in ' leading' 'trailing ' 'two  spaces' $'tab\tx' $'new\nline' '-dash' "$(printf 'x%.0s' {1..129})" ''; do
+  mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "$bad_ctx"
+  [ "$RC" = 2 ] && [ ! -e "$C/.github/workflows/ci-gate.yml" ] && ok "render refuses context $(printf '%q' "${bad_ctx:0:20}") before writing" || bad "render accepted or wrote for context $(printf '%q' "${bad_ctx:0:20}")"
+done
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "$(printf 'x%.0s' {1..128})"; expect "a 128-character context is accepted" 0 "wrote"
+mk; check --repo "$REPO" --context "CI / gate"; expect "--context is a render option, not a check option" 2 "render option"
+
 echo "== check on a clean tree, then each drift kind =="
 clean() { mk; cp "$ROOT/tests/fixtures/actions-lock/v0.0.2.lock" "$C/.github/workflows/actions.lock"; render >/dev/null; F="$C/.github/workflows/ci-gate.yml"; L="$C/.github/workflows/actions.lock"; }
 clean; T0=$(tree); check --repo "$REPO"; expect "clean tree with lock" 0 "clean"
