@@ -13,7 +13,18 @@ def job_name($forbidden):
   (. == (sub("^\\s+"; "") | sub("\\s+$"; ""))) and
   (. as $c | all($forbidden[]; . != $c));
 def workflow_path: clean_string and test("^\\.github/workflows/[A-Za-z0-9_.-]+\\.ya?ml$");
-def entry($forbidden): exact(["job", "workflow"]) and (.job | job_name($forbidden)) and (.workflow | workflow_path);
+# Canary evidence (design 4.3, S5): OPTIONAL until wave 2. A check may become required only with a run that
+# passed on the default-branch head AND a recorded run in which it failed on a planted defect; the two
+# runs must differ. `at` is when the evidence was recorded (UTC, whole seconds).
+def canary: exact(["at", "negative_run_id", "run_id", "sha"]) and
+  (.sha | type == "string" and test("^[0-9a-f]{40}$")) and
+  (.run_id | type == "number" and . == floor and . > 0 and . < 1e15) and
+  (.negative_run_id | type == "number" and . == floor and . > 0 and . < 1e15) and
+  (.run_id != .negative_run_id) and
+  (.at | type == "string" and test("^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])T([01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9]Z$"));
+def entry($forbidden):
+  (type == "object") and (.job | job_name($forbidden)) and (.workflow | workflow_path) and
+  ((exact(["job", "workflow"])) or (exact(["canary", "job", "workflow"]) and (.canary | canary)));
 (length == 1) and
 (.[0] |
   ((keys - ["differential"] | sort) == ["checks", "repository", "schema_version"]) and
