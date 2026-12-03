@@ -46,7 +46,8 @@ jq -n --arg f "$PWD/lib.rs" '{type:"llvm.coverage.json.export",data:[{files:[{fi
 echo "test result: ok. ${SAMPLE_COUNT:-1} passed; 0 failed; 0 ignored"
 exit "${SAMPLE_EXIT:-0}"
 STUB
-chmod +x "$tmp/bin/cargo"
+printf '#!/bin/sh\necho "rustc fixture"\n' > "$tmp/bin/rustc"
+chmod +x "$tmp/bin/"*
 export PATH="$tmp/bin:$bash_path"
 policy="$tmp/policy.json"
 jq 'map(. + {raw:50,proven:50,sources:[(.root+"/lib.rs")]})' "$plan" > "$policy"

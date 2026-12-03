@@ -122,12 +122,13 @@ sidecar() {
       { print }
     ' "$report" > "$scratch/normalized" || finish not_run:output 2
   fi
+  if [[ $test_count == null || $test_count == 0 ]]; then note "$role: positive executed-test count unavailable ($test_count)"; fi
   mv -- "$scratch/normalized" "$report" || finish not_run:output 2
   jq -n --arg repo "$GITHUB_REPOSITORY" --arg commit "$GITHUB_SHA" --arg run "$run_id" \
     --arg role "$role" --arg tool "$tool" --arg ver "$ver" --arg root "$project" \
-    --argjson tests "$test_count" --argjson exit_code "$rc" --arg sha "$(sha256sum "$report" | cut -d' ' -f1)" \
+    --arg compiler "$compiler" --argjson tests "$test_count" --argjson exit_code "$rc" --arg sha "$(sha256sum "$report" | cut -d' ' -f1)" \
     '{schema: "hypatia.proven-coverage.report-meta/1", repo: $repo, commit: $commit,
-      run_id: $run, role: $role, tool: $tool, tool_version: $ver, root: $root, tests: $tests, exit_code: $exit_code, sha256: $sha}' > "$report.meta.json" || finish not_run:output 2
+      run_id: $run, role: $role, tool: $tool, tool_version: $ver, toolchain: $compiler, root: $root, tests: $tests, exit_code: $exit_code, sha256: $sha}' > "$report.meta.json" || finish not_run:output 2
 }
 # row LANGUAGE STATUS RAW PROVEN REASON  (RAW/PROVEN: report path or empty)
 row() {
@@ -147,6 +148,7 @@ collect_rust() {
   local raw= proven= ver rc args=(--workspace --json)
   reasons=
   command -v cargo >/dev/null && cargo llvm-cov --version >/dev/null 2>&1 || { row rust not_measured "" "" "cargo-llvm-cov is not installed"; return; }
+  local compiler; compiler=$(rustc --version 2>/dev/null) || compiler=unknown
   ver=$(cargo llvm-cov --version | awk '{print $2}')
   [[ -f $workspace/Cargo.lock ]] && args+=(--locked)
   [[ $tc == nightly* ]] && args+=(--branch)
@@ -166,7 +168,9 @@ collect_elixir() {
   reasons=
   command -v mix >/dev/null || { row elixir not_measured "" "" "mix is not installed"; return; }
   [[ -f $conv ]] || { row elixir not_measured "" "" "converter scripts/coverdata-to-lcov.exs missing"; return; }
-  (cd "$workspace" && mix deps.get) >&2 || true
+  [[ ! -L $workspace/cover ]] || { row elixir not_measured "" "" "indirect cover directory"; return; }
+  local compiler; compiler=$(mix --version 2>/dev/null | tail -n 1) || compiler=unknown
+  (cd "$workspace" && mix deps.get) >&2 || { row elixir not_measured "" "" "mix deps.get failed"; return; }
   ver=$(cd "$workspace" && MIX_ENV=test mix run --no-start "$conv" --tools-version 2>/dev/null | tail -n 1)
   [[ -n $ver ]] || ver=unknown
   for run in raw proven; do
@@ -194,6 +198,7 @@ collect_js() {
   local raw= proven= rc run globs out
   reasons=
   command -v npx >/dev/null && command -v node >/dev/null || { row js not_measured "" "" "node or npx is not installed"; return; }
+  local compiler; compiler=$(node --version 2>/dev/null) || compiler=unknown
   for run in raw proven; do
     if [[ $run == raw ]]; then globs=$raw_g; else globs=$proven_g; fi
     local tmp; tmp=$(mktemp -d); out=
@@ -223,7 +228,9 @@ for workload in "${workloads[@]}"; do
     if [[ $project != . ]]; then relative+=/projects/$language/$(printf %s "$project" | sha256sum | cut -d' ' -f1); fi
     cov=$repo_root/$relative
     mkdir -p "$cov/raw" "$cov/proven" || finish not_run:output 2
-    "collect_$language" </dev/null
+    setup_var=PROVEN_COV_${language^^}_AVAILABLE
+    if [[ ${!setup_var:-true} == true ]]; then "collect_$language" </dev/null
+    else row "$language" not_measured "" "" "workflow toolchain setup failed"; fi
 done
 [[ $(wc -l < "$rows") -eq ${#workloads[@]} ]] || finish not_run:denominator 2
 cov=$artifact_root

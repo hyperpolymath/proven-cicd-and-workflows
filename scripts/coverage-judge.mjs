@@ -86,6 +86,7 @@ function judge([checkout, policyFile, repo, commit, run, admittedDigest]) {
       requireThat(meta.schema === 'hypatia.proven-coverage.report-meta/1' && meta.repo === repo &&
         meta.commit === commit && meta.run_id === run && meta.root === root && meta.role === role &&
         meta.tool === tools[language] && typeof meta.tool_version === 'string' && meta.tool_version &&
+        typeof meta.toolchain === 'string' && meta.toolchain && meta.toolchain !== 'unknown' &&
         meta.tool_version !== 'unknown' && meta.exit_code === 0 && integer(meta.tests) && meta.tests > 0,
         'missing executed evidence for ' + id + ' ' + role);
       const files = linesByFile(read(row[role], meta.sha256), language);
