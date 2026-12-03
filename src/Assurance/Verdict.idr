@@ -1,6 +1,9 @@
 -- SPDX-License-Identifier: MPL-2.0
 module Assurance.Verdict
 
+import Data.List.Elem
+import Data.So
+
 %default total
 
 ||| Required checks, conditionally required checks and non-blocking signals.
@@ -209,3 +212,28 @@ validatedExemptionCanSharePass :
          , MkObservation Advisory ExemptValidated NeverStarted RevisionUnknown AdmissionUnverified
          ] = Passed
 validatedExemptionCanSharePass = Refl
+
+||| A passing decision entails both boolean premises, for every list size.
+proofOfGuard : (guard : Bool) -> (if guard then Passed else Blocked) = Passed -> So guard
+proofOfGuard True _ = Oh
+proofOfGuard False Refl impossible
+
+export
+passedPremises : (xs : List Observation) -> decide xs = Passed ->
+                 (So (hasRequired xs), So (allAcceptable xs))
+passedPremises xs passed =
+  soAnd (proofOfGuard (hasRequired xs && allAcceptable xs) passed)
+
+memberAcceptable : (xs : List Observation) -> Elem x xs ->
+                   So (allAcceptable xs) -> So (acceptable x)
+memberAcceptable (x :: xs) Here accepted = fst (soAnd accepted)
+memberAcceptable (y :: ys) (There later) accepted =
+  memberAcceptable ys later (snd (soAnd {a = acceptable y} accepted))
+
+||| No member at any position in a passing list can violate the admission
+||| rule. The adapter must still enumerate and authenticate its observations.
+export
+passedMemberAcceptable : (xs : List Observation) -> decide xs = Passed ->
+                         Elem x xs -> So (acceptable x)
+passedMemberAcceptable xs passed member =
+  memberAcceptable xs member (snd (passedPremises xs passed))
