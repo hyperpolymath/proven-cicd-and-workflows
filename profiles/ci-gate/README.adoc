@@ -133,3 +133,21 @@ Excluded, and why:
 * `Analyze (actions)` and `Analyze (rust)`: CodeQL, a third-party app (`dynamic/github-code-scanning`), not an Actions job of this repository.
 * The gate itself (`CI gate`, context `CI / gate`): never listed, and the validator forbids the caller's context.
 * Not read from a live run: the profile was checked by replaying the verdict script offline over these two commits (both `success`, all 11 required checks passed). No run of the gate itself has happened on GitHub.
+
+== proven-tests-and-benches (W49 S8, 2026-11-30)
+
+18 entries: exactly the 18 contexts of ruleset 24309728 minus the gate's own, each with an unconditional pull-request producer at the default-branch tip (producer map by `scripts/pr-producers.sh`, run by the hub; the 13 `governance / ...` contexts from `governance.yml`, `hypatia / Hypatia Neurosymbolic Analysis` from `hypatia-scan.yml`, `scan / {gitleaks, rust-secrets, shell-secrets}` from `secret-scanner.yml`, `Build, test and benchmark` from `ci.yml`). The gate's own context for this repository is `CI / gate` (ruleset 23871257; the S8 caller overrides the template's `CI/gate`, owner ruling 2026-11-30).
+
+Not listed: `Proven lock gate` (`proven-lock-gate.yml`) and `proven` (`proven.yml`): the existing rulesets do not require them, so listing them would add blockers that nothing asked for; the umbrella's `proven / verdict` joins when the S8 `proven.yml` caller has run on the default branch. *No canary evidence is recorded for any entry* (design 4.3): none of the 18 was observed failing on a planted defect, and "green on the default branch" was not re-read by this change. The set is the one the existing ruleset already requires, so it adds no new blocker.
+
+== Canary evidence (optional `canary` member, W49 S5)
+
+A check may become *required* in a repository only with recorded proof (design `docs/design/CI-PROGRAMME-2026-W49.adoc`, 4.3): it passed on the repository's default-branch head, and it was seen to fail on a planted defect. An entry may therefore carry one optional member:
+
+[source,json]
+----
+{"canary": {"at": "2026-11-30T12:00:00Z", "negative_run_id": 200, "run_id": 100, "sha": "<40 hex>"},
+ "job": "scan / gitleaks", "workflow": ".github/workflows/secret-scanner.yml"}
+----
+
+`sha` is the default-branch head the positive run was on; `run_id` is that successful run; `negative_run_id` is a different run in which the check failed on a planted defect; `at` is UTC to the second. The validator (`validate.jq`) enforces exactly this shape and nothing else: an unknown member, a short or upper-case sha, a non-integer or zero run id, equal run ids, or an offset timestamp are refused. The member is optional until wave 2: existing profiles need no changes, and the verdict script reads only `job` and `workflow`. The validator checks *shape*, not truth: it does not call the API to prove the runs exist or that they say what the entry claims; that comparison belongs to the steward's daily re-check (design 4.3).

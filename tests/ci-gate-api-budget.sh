@@ -55,8 +55,8 @@ chmod +x "$WORK/bin/gh"
 suite() { # <dir> <publisher source> <tamper status source> <tamper guard source>
   mkdir -p "$1/scripts" "$1/profiles/ci-gate/example"
   cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$1/scripts/"
-  cp "$2" "$1/scripts/ci-gate-publish.sh"; cp "$3" "$1/scripts/ci-gate-tamper-status.sh"; cp "$4" "$1/scripts/ci-gate-tamper-guard.sh"
-  cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$1/profiles/ci-gate/"
+  cp "$2" "$1/scripts/ci-gate-publish.sh"
+  cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$ROOT"/profiles/ci-gate/join-checks.jq "$1/profiles/ci-gate/"
   cp "$FX/profile.json" "$1/profiles/ci-gate/example/repo.json"
 }
 git -C "$ROOT" show "$BASE:scripts/ci-gate-publish.sh" > "$WORK/old-publish.sh" || { echo "no publisher at $BASE"; exit 1; }
@@ -71,9 +71,9 @@ heredoc < "$ROOT/.github/workflows/ci-gate.yml" > "$WORK/after-lib.sh"
 [[ -s $WORK/before-lib.sh && -s $WORK/after-lib.sh ]] || { echo "could not extract the status writer / REST layer from the workflows"; exit 1; }
 
 T0=$(date -u -d '2026-11-17T10:00:00Z' +%s); NOW=$((T0 + 30 * 60)); SHA=$(printf 'a%.0s' $(seq 40))
-scenario() { # <runs jq over the fixture> -> a fresh fake GitHub state in $WORK/gh
+scenario() { # <runs jq over the fixture> [jobs jq over the fixture] -> a fresh fake GitHub state in $WORK/gh
   rm -rf "$WORK/gh"; mkdir -p "$WORK/gh"
-  jq -c "$1" "$FX/workflow-runs.json" > "$WORK/gh/runs.1.json"; cp "$FX/jobs.json" "$WORK/gh/jobs.json"
+  jq -c "$1" "$FX/workflow-runs.json" > "$WORK/gh/runs.1.json"; jq -c "${2:-.}" "$FX/jobs.json" > "$WORK/gh/jobs.json"
   echo 0 > "$WORK/gh/clock"; : > "$WORK/gh/sleeps"
   # no open pull request at the head, unless a scenario adds one (PRS=1)
   if [[ ${PRS:-0} == 1 ]]; then
@@ -100,7 +100,10 @@ printf '#!/usr/bin/env bash\necho $(( $(cat "%s/gh/clock") + $1 )) > "%s/gh/cloc
 chmod +x "$WORK/clock" "$WORK/nap"
 
 # 344 extra completed `CI gate` runs on the same head: what proven-cicd's main head carried (348 in all)
-BUSY='. + [range(344) as $i | .[3] | .id = 5000 + $i | .created_at = "2026-11-17T10:05:00Z"]'
+BUSY='. + [range(344) as $i | .[3] | .id = 5000 + $i | .check_suite_id = 9000 + .id | .created_at = "2026-11-17T10:05:00Z"]'
+# 22 workflows on the head: the fixture's 4 runs and 18 more, one completed job each (check runs of suite 9000 + run id)
+MANY_RUNS='. + [range(100; 118) | {id: ., check_suite_id: (9000 + .), name: "Extra \(.)", workflow_id: (. + 1000), event: "pull_request", run_attempt: 1, status: "completed", conclusion: "success", created_at: "2026-11-17T10:00:00Z", path: ".github/workflows/extra-\(.).yml"}]'
+MANY_JOBS='. + [range(100; 118) | {id: (3000 + .), name: "Job \(.)", status: "completed", conclusion: "success", run: {id: ., name: "Extra \(.)", status: "completed"}}]'
 ACTIVE='map(if .id == 12 then .status = "in_progress" | .conclusion = null else . end)'
 
 # The suite files are read by one git fetch (#179), on both sides, so they cost no REST call on the
@@ -119,11 +122,9 @@ row() { # <label> <before> <after>
   (( $3 <= $2 )) || { echo "  FAIL after bills more than before: $1"; FAIL=1; }
 }
 row "suite files (workflow fetch step; git route = 0, as on main)" "$old_fetch" "$new_fetch"
-for s in "settled, 4 runs on the head:." "a required run still active:$ACTIVE" "settled, 348 runs on the head (main-head case):$BUSY" "settled, 4 runs, a clean pull request at the head:PR:."; do
-  label=${s%%:*}; jqf=${s#*:}; PRS=0
-  [[ $jqf != PR:* ]] || { PRS=1; jqf=${jqf#PR:}; }
-  export PRS
-  scenario "$jqf"; b=$(billed before); scenario "$jqf"; a=$(billed after)
+for s in "settled, 4 runs on the head:." "a required run still active:$ACTIVE" "settled, 22 workflows on the head (one job each):$MANY_RUNS" "settled, 348 runs on the head (main-head case):$BUSY"; do
+  label=${s%%:*}; jqf=${s#*:}; jobsf=.; [[ $label == *22\ workflows* ]] && jobsf=$MANY_JOBS
+  scenario "$jqf" "$jobsf"; b=$(billed before); scenario "$jqf" "$jobsf"; a=$(billed after)
   [[ ${b%%:*} == "${a%%:*}" ]] || { echo "  FAIL exit codes differ for '$label': before ${b%%:*}, after ${a%%:*}"; FAIL=1; }
   # The verdict lines of both sides must exist and be the same (waits of "Ns" aside): an empty
   # match on both sides would otherwise compare equal and pass.

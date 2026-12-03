@@ -35,12 +35,19 @@
 # guard"). The guard returns its result through a file, never stdout, so an
 # API-supplied file name cannot imitate a message. A verdict that is already `failure` keeps its own text.
 #
-# (The `pending` "re-run started" write for an in_progress event is the FIRST STEP of the
-#  workflow, before any suite file is read; this script posts only verdicts.)
+# (The `pending` write for an admitted in_progress event, a re-run, is the FIRST STEP of the
+#  workflow, before any suite file is read, and that event evaluates nothing; this script posts
+#  verdicts, and the pending of an unavailable API.)
+#
+# Exit: 0 success or pending verdict; 1 failure verdict or error; 75 the API was unavailable or the
+# snapshot incomplete: pending was written (or could not be confirmed), NEVER failure (item h).
 #
 # Order of work, each round (5 rounds, or the pull_request elapsed wait deadline):
 #  b. Snapshot the workflow runs of the SHA, fingerprint them (id, status, conclusion,
-#     run_attempt, updated_at of every run but the gate's own), read the jobs, run the verdict.
+#     run_attempt, updated_at of every run but the gate's own), read the latest check runs of the
+#     commit (ONE paginated read, however many runs there are), join them to the runs on
+#     check_suite.id == check_suite_id (profiles/ci-gate/join-checks.jq; a third-party check matches
+#     no run), run the verdict.
 #  c. Guard: just before the POST, fetch the runs again. If the fingerprint moved, do not
 #     write; start the next round.
 #  d. POST the status, then fetch the runs once more (post-write verification). If the
@@ -57,10 +64,17 @@
 #     a POST that would repeat the standing status for this context (same state, same description
 #     after the clip): GitHub keeps at most 1000 statuses per SHA and context. A failed or malformed
 #     read writes anyway. A head whose verdict keeps changing can still reach the cap. A rate-limited
-#     POST is retried (the writer's rules); exhausted, the job fails with "rate limited, no verdict"
-#     and die() writes nothing more, since that write would meet the same limit.
-#  g. Fail closed: verdict exit code and state must agree; any API or input error posts a
-#     failure status and exits 1; descriptions are at most 140 characters.
+#     POST is retried (the writer's rules); exhausted, it counts as unavailable (item h).
+#  g. Fail closed: verdict exit code and state must agree; any REAL API or input error (a permissions
+#     403, a 404, a malformed body, a missing total_count) posts a failure status and exits 1;
+#     descriptions are at most 140 characters.
+#  h. UNAVAILABLE IS NOT FAILURE. When a read or a write ends unavailable (scripts/ci-gate-api.sh
+#     return code 2: 429, a rate-limit 403 past the budget, a 5xx, no answer) or the snapshot is
+#     incomplete (the run list is over GitHub's 1000-result limit, more check runs than were read, or
+#     check runs of 1000 or more suites), the publisher writes `pending`, never `failure`, and exits
+#     75. If that pending cannot be written either, it says "pending not confirmed" (the outcome is
+#     unknown) or "pending refused" (GitHub answered no), and still writes no failure. With
+#     GITHUB_OUTPUT it writes `unavailable=true`, which the workflow's failure fallback honours.
 set -uo pipefail
 MAX_ROUNDS=5
 WAIT_SECONDS=${WAIT_SECONDS:-0}; POLL_SECONDS=${POLL_SECONDS:-20}   # pull_request wait; 0 = evaluate once
@@ -82,15 +96,10 @@ source "$CI_GATE_STATUS_LIB" && declare -F post_status api_list > /dev/null \
   || { echo "::error::ci-gate-publish: the REST layer $CI_GATE_STATUS_LIB is unreadable; NO VERDICT WAS PRODUCED"; exit 1; }
 PROFILE="$SUITE/profiles/ci-gate/$REPO.json"
 published=0
-# Invocation-local cache: never reuse data left by a previous publisher or sweep head.
-declare -A completed_keys=() completed_jobs=()
 poll_cost=10
 
-# By characters, whatever the locale. A character outside the BMP (an emoji such as a red circle in
-# a job or workflow name) becomes '?': GitHub's statuses API answers HTTP 422 "Description doesn't
-# accept 4-byte Unicode", which would make the gate publish no verdict. It is one character for one,
-# so the 140-character count is unchanged.
-clip() { local text=$1; jq -rn --arg d "$text" '($d | explode | map(if . > 65535 then 63 else . end) | implode) | if length > 140 then .[0:139] + "…" else . end'; }
+# Shaped by the REST layer's status_description (BMP-only, 140 characters), the same text post_status writes.
+clip() { status_description "$1"; }
 
 post() { # <state> <description> — one commit status through the writer; 0 written or skipped
   # GitHub keeps at most 1000 statuses per SHA and context, after which every write fails (die()
@@ -138,19 +147,90 @@ apply_guard() { # sets state, description and rc (only ever towards failure)
 
 die() { # <description> — no verdict could be produced: failure status, red job
   echo "::error::ci-gate: $1; NO VERDICT WAS PRODUCED"
-  ((CI_GATE_RATE_LIMITED == 0)) || exit 1
+  ((CI_GATE_UNAVAILABLE == 0)) || exit 1
   post failure "ci-gate: $1" && finish_output
   exit 1
 }
 
 finish_output() { [[ -z ${GITHUB_OUTPUT:-} ]] || echo "published=true" >> "$GITHUB_OUTPUT"; published=1; }
 
-fetch_runs() { # -> $WORK/workflow-runs.json (every page)
-  api_list "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" '.workflow_runs' \
-    > "$WORK/workflow-runs.json.new" \
-    && jq -e 'type == "array"' "$WORK/workflow-runs.json.new" > /dev/null \
-    && mv "$WORK/workflow-runs.json.new" "$WORK/workflow-runs.json"
+# The API could not be used, or could not be read completely: that says nothing about the checks, so the
+# answer is pending, never failure. Exit 75. If even the pending cannot be written, no failure is written
+# either: a rejected write is named as such, any other outcome is "not confirmed" (it may have landed).
+UNAVAILABLE_DESC='ci-gate: GitHub API rate-limited or unavailable; re-evaluating later'
+INCOMPLETE_DESC='ci-gate: the commit has more runs or checks than one read returns; re-evaluating later'
+unavailable() { # <what failed> [<pending description>]
+  local what=$1 desc=${2:-$UNAVAILABLE_DESC} prc
+  echo "::warning::ci-gate: $what: ${API_ERR:-no answer}; writing pending, NOT failure"
+  [[ -z ${GITHUB_OUTPUT:-} ]] || echo "unavailable=true" >> "$GITHUB_OUTPUT"
+  post pending "$desc"; prc=$?
+  case $prc in
+    0)
+      write_summary pending "$desc" 0
+      echo "$CONTEXT = pending: $desc" ;;
+    1)
+      echo "::error::ci-gate: pending refused: GitHub rejected the pending write ($what); NOTHING was written and NO FAILURE WAS POSTED (the API, not the checks, was the problem)" ;;
+    *)
+      echo "::error::ci-gate: pending not confirmed: the pending write ($what) got no answer, so it may or may not have landed; NO FAILURE WAS POSTED (the API, not the checks, was the problem)" ;;
+  esac
+  exit 75
 }
+
+read_failed() { # <rc of an API read> <what> — 2 is unavailable (pending), anything else a real error (failure)
+  if (($1 == 2)); then
+    if ((INCOMPLETE == 1)); then unavailable "$2" "$INCOMPLETE_DESC"; fi
+    unavailable "$2"
+  fi
+  die "$2"
+}
+
+publish_state() { # <state> <description> <what> — a verdict write; unavailable becomes pending, a refusal a failure
+  local prc
+  post "$1" "$2"; prc=$?
+  ((prc == 0)) && return 0
+  if ((prc == 2)); then unavailable "$3"; fi
+  die "$3"
+}
+
+# GitHub returns at most 1000 workflow runs for a head_sha query, and the check-run listing of a commit
+# is paged: a read that holds fewer items than GitHub says exist (total_count), or that reaches a limit,
+# is not the commit, and a missing check in it would be a false verdict.
+SNAPSHOT_LIMIT=1000
+INCOMPLETE=0
+snapshot_checked() { # <file> <what> <suite expression, or empty> -> 0 complete, 2 incomplete, 1 total_count missing
+  local file=$1 what=$2 sel=$3 n suites=0
+  [[ $API_TOTAL =~ ^[0-9]+$ ]] || { echo "::error::ci-gate: $what: total_count is missing or not a number" >&2; return 1; }
+  n=$(jq length "$file") || return 1
+  if ((10#$API_TOTAL > n)); then API_ERR="$what: total_count $API_TOTAL exceeds the $n items read"; return 2; fi
+  if [[ -n $sel ]]; then
+    suites=$(jq "[.[] | $sel] | unique | length" "$file") || return 1
+  else
+    suites=$n
+  fi
+  if ((suites >= SNAPSHOT_LIMIT)); then API_ERR="$what: $suites $([[ -n $sel ]] && echo check suites || echo runs) reach the limit of $SNAPSHOT_LIMIT"; return 2; fi
+  return 0
+}
+
+fetch_runs() { # -> $WORK/workflow-runs.json (every page); 2 = unavailable or incomplete
+  local rc
+  INCOMPLETE=0
+  api_list "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" '.workflow_runs' \
+    > "$WORK/workflow-runs.json.new" || return $?
+  jq -e 'type == "array"' "$WORK/workflow-runs.json.new" > /dev/null || return 1
+  snapshot_checked "$WORK/workflow-runs.json.new" 'the workflow runs' '' || { rc=$?; ((rc != 2)) || INCOMPLETE=1; return "$rc"; }
+  mv "$WORK/workflow-runs.json.new" "$WORK/workflow-runs.json"
+}
+
+fetch_checks() { # -> $WORK/check-runs.json (every page, filter=latest); 2 = unavailable or incomplete
+  local rc
+  INCOMPLETE=0
+  api_list "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100" '.check_runs' \
+    > "$WORK/check-runs.json.new" || return $?
+  jq -e 'type == "array"' "$WORK/check-runs.json.new" > /dev/null || return 1
+  snapshot_checked "$WORK/check-runs.json.new" 'the check runs' '.check_suite.id // empty' || { rc=$?; ((rc != 2)) || INCOMPLETE=1; return "$rc"; }
+  mv "$WORK/check-runs.json.new" "$WORK/check-runs.json"
+}
+
 
 fingerprint() { # <runs file> -> one line; the gate's own runs are not part of it
   jq -c --arg gate "$GATE_NAME" \
@@ -180,7 +260,7 @@ wait_again() {
   # Leave quota for the settle guard and final status. Spread estimated poll requests
   # across the reset window; a depleted budget sleeps to reset (or the deadline).
   quota=$(gh api rate_limit --jq '[.resources.core.remaining, .resources.core.reset] | @tsv') \
-    || die 'could not read the API quota'
+    || { API_ERR='the rate_limit read failed'; unavailable 'could not read the API quota'; }
   IFS=$'\t' read -r available reset <<< "$quota"
   [[ $available =~ ^[0-9]+$ && $reset =~ ^[0-9]+$ ]] || die 'API quota is malformed'
   remaining=$((deadline - $(clock_now)))
@@ -211,41 +291,33 @@ while :; do
     fi
   fi
   round=$((round + 1))
-  # b. snapshot, fingerprint, jobs, verdict
-  fetch_runs || die 'could not read the workflow runs'
+  # b. snapshot, fingerprint, check runs, join, verdict
+  fetch_runs || read_failed $? 'could not read the workflow runs'
   fp_before=$(fingerprint "$WORK/workflow-runs.json") || die 'workflow runs are malformed'
   jq --arg gate "$GATE_NAME" -c -f "$SUITE/profiles/ci-gate/select-runs.jq" "$WORK/workflow-runs.json" > "$WORK/kept-runs.json" \
     || die 'workflow runs are malformed'
-  : > "$WORK/jobs.ndjson"
-  poll_cost=10
-  while read -r run; do
-    printf '%s\n' "$run" > "$WORK/run.json" || die 'could not write a workflow run record'
-    id=$(jq -r .id "$WORK/run.json")
-    [[ $id =~ ^[0-9]+$ ]] || die 'a workflow run has no numeric id'
-    key=$(fingerprint "$WORK/kept-runs.json" | jq -c --argjson id "$id" '.[] | select(.[0] == $id)') \
-      || die 'workflow run fingerprint is malformed'
-    status=$(jq -r .status "$WORK/run.json")
-    if [[ $status == completed && ${completed_keys[$id]:-} == "$key" ]]; then
-      printf '%s\n' "${completed_jobs[$id]}" >> "$WORK/jobs.ndjson"
-    else
-      unset 'completed_keys[$id]' 'completed_jobs[$id]'
-      jobs=$(api_list "repos/$REPO/actions/runs/$id/jobs?filter=latest&per_page=100" '.jobs' \
-        | jq -c --slurpfile run "$WORK/run.json" '.[] | . + {run: {id: $run[0].id, name: $run[0].name, path: $run[0].path, status: $run[0].status}}') \
-        || die "could not read the jobs of run $id"
-      printf '%s\n' "$jobs" >> "$WORK/jobs.ndjson"
-      if [[ $status == completed ]]; then
-        completed_keys[$id]=$key
-        completed_jobs[$id]=$jobs
-      fi
-      # Include pagination and headroom for another active-run jobs fetch.
-      job_count=$(jq -s length <<< "$jobs")
-      poll_cost=$((poll_cost + 1 + job_count / 100))
-    fi
-  done < <(jq -c '.[]' "$WORK/kept-runs.json")
-  jq -s '.' "$WORK/jobs.ndjson" > "$WORK/jobs.json" || die 'jobs are malformed'
+  # ONE read of the commit's latest check runs, joined to the kept runs by check suite: the same job
+  # records the jobs endpoint gave, with no read per run.
+  fetch_checks || read_failed $? 'could not read the check runs'
+  jq -n -c --slurpfile runs "$WORK/kept-runs.json" --slurpfile checks "$WORK/check-runs.json" \
+    -f "$SUITE/profiles/ci-gate/join-checks.jq" > "$WORK/jobs.json" || die 'check runs are malformed'
+  # Headroom for the next poll's reads: the run pages, the check-run pages and the status read.
+  poll_cost=$((10 + $(jq length "$WORK/check-runs.json") / 100 + $(jq length "$WORK/workflow-runs.json") / 100))
+  # b1. differential profiles only: the base evidence (read-only; see docs/CI-GATE.adoc "Differential mode").
+  # 0 written, 3 nothing to do, 1 tool error -> absolute (fail closed), 2 unavailable -> pending, never failure.
+  base_args=()
+  brc=0
+  REPO="$REPO" HEAD_SHA="$HEAD_SHA" CONTEXT="$CONTEXT" GATE_NAME="$GATE_NAME" PROFILE="$PROFILE" SUITE="$SUITE" WORK="$WORK" \
+    CI_GATE_STATUS_LIB="$CI_GATE_STATUS_LIB" \
+    bash "$SUITE/scripts/ci-gate-base-evidence.sh" || brc=$?
+  case $brc in
+    0) base_args=(--base-evidence "$WORK/base-evidence.json") ;;
+    2) read_failed 2 'could not read the base evidence' ;;
+    *) ;;
+  esac
   rc=0
   bash "$SUITE/scripts/ci-gate-verdict.sh" \
-    --profile "$PROFILE" --repository "$REPO" \
+    --profile "$PROFILE" --repository "$REPO" ${base_args[@]+"${base_args[@]}"} \
     --jobs "$WORK/jobs.json" --workflow-runs "$WORK/workflow-runs.json" \
     --gate-name "$GATE_NAME" --context "$CONTEXT" --now "${CI_GATE_NOW:-$(date +%s)}" \
     --timeout-minutes "$TIMEOUT_MINUTES" --summary "$WORK/summary.md" > "$WORK/verdict.txt" || rc=$?
@@ -280,7 +352,7 @@ while :; do
   # touches gate files without approval, and for any guard error. Failure stays as it is.
   apply_guard
   # c. guard: did the runs move while we evaluated? Applies to every state.
-  fetch_runs || die 'could not re-read the workflow runs'
+  fetch_runs || read_failed $? 'could not re-read the workflow runs'
   fp_guard=$(fingerprint "$WORK/workflow-runs.json") || die 'workflow runs are malformed'
   if [[ $fp_before != "$fp_guard" ]]; then
     echo "round $round: the workflow runs changed while evaluating; evaluating again"
@@ -288,17 +360,17 @@ while :; do
   fi
   # d. write, then verify the write against the runs as they are now
   write_summary "$state" "$description" 1
-  post "$state" "$description" || die 'could not publish the status'
+  publish_state "$state" "$description" 'could not publish the status'
   echo "$CONTEXT = $state: $description"
   # published=true is written only once the write is verified. Written before, a failed re-read
   # (a rate limit, say) would skip the workflow's failure step and leave this unverified status as
   # the only outcome on the commit; without it that step still gets to write a failure.
-  fetch_runs || die 'could not re-read the workflow runs after publishing'
+  fetch_runs || read_failed $? 'could not re-read the workflow runs after publishing'
   fp_post=$(fingerprint "$WORK/workflow-runs.json") || die 'workflow runs are malformed'
   if [[ $fp_before == "$fp_post" ]]; then finish_output; settled=1; break; fi
   # A bootstrap PR may have no default-branch evaluator to clear our stale success.
   if ((WAIT_SECONDS > 0)) && [[ $state == success ]]; then
-    post pending 'runs still changing' || die 'could not publish the status'
+    publish_state pending 'runs still changing' 'could not publish the status'
     finish_output
   fi
   echo "round $round: the workflow runs changed while publishing; evaluating again"
@@ -313,7 +385,7 @@ if [[ $settled -ne 1 ]]; then
   echo "::warning::the workflow runs of $HEAD_SHA kept changing for $MAX_ROUNDS rounds; publishing $state"
   apply_guard
   write_summary "$state" "$description" 0
-  post "$state" "$description" || die 'could not publish the status'
+  publish_state "$state" "$description" 'could not publish the status'
   finish_output
   echo "$CONTEXT = $state: $description"
 fi
