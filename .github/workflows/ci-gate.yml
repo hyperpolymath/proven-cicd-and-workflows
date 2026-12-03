@@ -117,6 +117,7 @@ jobs:
       # A re-run start (workflow_run `in_progress`): the gate only writes a pending and evaluates nothing.
       RERUN_ONLY: ${{ github.event_name == 'workflow_run' && github.event.action == 'in_progress' }}
       HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
       REPO: ${{ github.repository }}
       CONTEXT: ${{ inputs.context }}
       TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
@@ -540,6 +541,10 @@ jobs:
         # (fetched from the suite above), so a stub `gh` can test it offline. On schedule and
         # workflow_dispatch scripts/ci-gate-sweep.sh runs that same publisher once per open pull
         # request head and the default branch head. The workflow only hands them values through env.
+        # The gate tamper guard is part of that publisher's verdict (no separate status or step): it judges the
+        # open pull requests headed by the commit, and the pull_request job's own pull request (PR_NUMBER), and
+        # turns a success or pending into failure for an unapproved gate-file change.
+        # AGENTS MUST NEVER APPLY THE APPROVAL LABEL (docs/CI-GATE.adoc, "Tamper guard").
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_run ]]; then
@@ -551,20 +556,6 @@ jobs:
           else
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-sweep" bash "$suite/scripts/ci-gate-sweep.sh"
           fi
-      - name: Publish the gate tamper guard status (default-branch evaluators only)
-        # The tamper guard used to run from a pull_request_target caller, which an Actions event policy
-        # blocks (and GitHub blocks by default in public repositories from 2 Dec 2026). It now runs here,
-        # from the default branch: on workflow_run `completed` for every open pull request whose head is the
-        # run's head SHA, forks included (the publisher lists the open pull requests itself; PR_NUMBERS is
-        # deliberately NOT set, because workflow_run.pull_requests names same-repository pull requests only
-        # and would hide an unapproved fork pull request sharing the head), and in the sweep for every open
-        # pull request head. Never on the pull_request job, which a pull request can edit. It publishes
-        # `CI/gate-tamper-guard` and does not change the CI/gate verdict.
-        # AGENTS MUST NEVER APPLY THE APPROVAL LABEL.
-        if: ${{ !cancelled() && github.event_name == 'workflow_run' && github.event.action == 'completed' }}
-        run: |
-          set -euo pipefail
-          SUITE="$suite" bash "$suite/scripts/ci-gate-tamper-status.sh"
       - name: Publish a failure status when no verdict could be produced
         # Never after an unavailable API (output `unavailable`, from the early step or the publisher): that
         # is pending or "pending not confirmed", and a failure written here would be the false red.

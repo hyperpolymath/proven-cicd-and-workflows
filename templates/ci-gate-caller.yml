@@ -60,7 +60,7 @@ name: CI gate
 
 on:
   pull_request:
-  workflow_run:
+  workflow_run: # zizmor: ignore[dangerous-triggers] the gate never checks out or runs pull request code
     workflows: ["**", "!CI gate"]
     types: [completed, in_progress]
   schedule:
@@ -80,20 +80,15 @@ jobs:
     uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@__CICD_SUITE_SHA__ # cicd-suite ci-gate
     with:
       context: "CI/gate"
-      # timeout_minutes: 180   # how long a missing check keeps the gate pending
 
-  # The pull_request start. workflow_run, schedule and workflow_dispatch run only from the default
-  # branch, so without this job the pull request that adds or changes the gate never gets the status
-  # and a ruleset requiring it blocks that very pull request. This job runs from the pull request's own
-  # branch and posts the same verdict, waiting (bounded) for the checks named in the profile to report.
-  # Same-repository branches only: a fork's or Dependabot's pull_request token cannot write statuses,
-  # and those are covered by the workflow_run job. No trust decision uses github.actor.
-  # Because a pull request can edit this file, the gate tamper guard (scripts/ci-gate-tamper-status.sh, run
-  # by the `gate` job from the default branch on workflow_run and in the sweep) publishes
-  # `CI/gate-tamper-guard` = failure on a pull request that touches gate files unless the owner has applied
-  # the label `gate-change-approved` after its newest commit. AGENTS MUST NEVER APPLY THAT LABEL.
   gate-pr:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    permissions:
+      statuses: write
+      actions: read
+      contents: read
+      pull-requests: read
+      checks: read
     uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@__CICD_SUITE_SHA__ # cicd-suite ci-gate
     with:
       context: "CI/gate"

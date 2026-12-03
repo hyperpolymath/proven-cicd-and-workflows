@@ -19,6 +19,21 @@
 #   CI_GATE_SLEEP    test hook: the sleep command
 #   GITHUB_STEP_SUMMARY, GITHUB_OUTPUT                  optional; `published=true` is written
 #                                                       once a verdict status was posted
+#   PR_NUMBERS, PR_NUMBER                               the pull requests the tamper guard judges (below):
+#                    PR_NUMBERS SET (the sweep) = its complete listing for this SHA, empty = none; UNSET = this
+#                    script lists the open pull requests itself, forks included. PR_NUMBER (the pull_request
+#                    job) names that job's own pull request and AUGMENTS the listing.
+#
+# THE TAMPER GUARD IS PART OF THIS VERDICT. Before a `success` or `pending` is written, the guard
+# (scripts/ci-gate-tamper-status.sh, which runs scripts/ci-gate-tamper-guard.sh per pull request) judges every
+# open pull request whose head is HEAD_SHA, and its result is combined with the verdict here:
+#   - any such pull request touches gate files without the owner's approval: `failure`, description
+#     `gate files changed without owner approval: <paths>`;
+#   - the guard could not judge (any error): `failure`, fail closed;
+#   - otherwise the verdict is unchanged.
+# No second status context is published. AGENTS MUST NEVER APPLY THE APPROVAL LABEL (docs/CI-GATE.adoc, "Tamper
+# guard"). The guard returns its result through a file, never stdout, so an
+# API-supplied file name cannot imitate a message. A verdict that is already `failure` keeps its own text.
 #
 # (The `pending` write for an admitted in_progress event, a re-run, is the FIRST STEP of the
 #  workflow, before any suite file is read, and that event evaluates nothing; this script posts
@@ -92,6 +107,42 @@ post() { # <state> <description> — one commit status through the writer; 0 wri
   # context (same state, same description; target_url is not compared), which counts as published;
   # a failed or malformed read of the current status falls toward writing.
   post_status "$1" "$(clip "$2")"
+}
+
+# The gate tamper guard, folded into the verdict. Judges the open pull requests headed by HEAD_SHA through the
+# suite's scripts/ci-gate-tamper-status.sh, which returns its verdict in a file; combines it with state and
+# description: a pull request touching gate files without approval, or any guard error, turns success or
+# pending into failure.
+TAMPER_STATUS="$SUITE/scripts/ci-gate-tamper-status.sh"
+apply_guard() { # sets state, description and rc (only ever towards failure)
+  local res="$WORK/tamper-result.json" out grc=0 verdict
+  [[ $state == success || $state == pending ]] || return 0
+  rm -f "$res"
+  if [[ -s $TAMPER_STATUS ]]; then
+    export API_CACHE API_RETRY_LEDGER CI_GATE_STATUS_LIB
+    out=$(env REPO="$REPO" HEAD_SHA="$HEAD_SHA" SUITE="$SUITE" RESULT="$res" bash "$TAMPER_STATUS" 2>&1) || grc=$?
+    printf '%s\n' "$out"
+    if grep -qF 'rate limited, no verdict' <<< "$out"; then
+      CI_GATE_RATE_LIMITED=1
+      die 'rate limited while reading the pull requests of this head'
+    fi
+  else
+    grc=1; echo "::error::ci-gate: the tamper guard script is missing from the suite"
+  fi
+  verdict=$(jq -r 'if type == "object" and (.verdict | type) == "string" then .verdict else "" end' "$res" 2> /dev/null) || verdict=''
+  case "$grc:$verdict" in
+    0:ok) return 0 ;;
+    0:unapproved)
+      # The paths are API-supplied: control characters become '?', and clip() does the rest at the write.
+      description=$(jq -r '"gate files changed without owner approval: " + ((.paths // []) | map(select(type == "string")) | join(", ") | explode | map(if . < 32 or . == 127 then 63 else . end) | implode)' "$res") \
+        || description='gate files changed without owner approval' ;;
+    *) description='tamper guard could not judge the pull requests of this head; failing closed' ;;
+  esac
+  state=failure; rc=1
+  {
+    echo "**Gate tamper guard:** $description"; echo
+    cat "$WORK/summary.md" 2> /dev/null
+  } > "$WORK/summary.md.new" && mv -f "$WORK/summary.md.new" "$WORK/summary.md"
 }
 
 die() { # <description> — no verdict could be produced: failure status, red job
@@ -297,6 +348,9 @@ while :; do
         fi ;;
     esac
   fi
+  # b3. the gate tamper guard: success and pending become failure for a pull request at this head that
+  # touches gate files without approval, and for any guard error. Failure stays as it is.
+  apply_guard
   # c. guard: did the runs move while we evaluated? Applies to every state.
   fetch_runs || read_failed $? 'could not re-read the workflow runs'
   fp_guard=$(fingerprint "$WORK/workflow-runs.json") || die 'workflow runs are malformed'
@@ -329,6 +383,7 @@ if [[ $settled -ne 1 ]]; then
     state=failure; description='gave up waiting: runs still changing'; rc=1
   fi
   echo "::warning::the workflow runs of $HEAD_SHA kept changing for $MAX_ROUNDS rounds; publishing $state"
+  apply_guard
   write_summary "$state" "$description" 0
   publish_state "$state" "$description" 'could not publish the status'
   finish_output
