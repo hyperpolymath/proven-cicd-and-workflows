@@ -36,3 +36,26 @@ holds the *spec side* of the gate-verdict type: the evidence record the verdict 
 * `via: text` the context appears *quoted* in a workflow file (a status a script posts, such as the gate's own context). Weaker evidence; it errs towards "has a producer", never towards a false Phantom.
 * An unparsable workflow file is exit 3, never "no producer". A missing `.github/workflows` directory is an answer (nothing is produced).
 * Not decided: whether the workflow is enabled in the repository settings, or the values of a non-literal matrix.
+
+== Advisory readiness receipt
+
+Run `bash scripts/pr-readiness.sh POLICY SNAPSHOT` for a JSON receipt or append
+`--markdown` for its human-readable draft. Exit 0 means ready at the recorded
+head and capture time, 1 means in progress, and 2 means malformed input.
+The tool reads saved evidence. It cannot merge, publish a status or change a rule.
+
+`tests/pr-readiness.sh` constructs a complete example from the existing
+`ready-clean` fixture. The policy is supplied by the reviewer. It binds the
+repository, PR number, expected head SHA, workflow source blobs, mandatory
+job steps, signature requirement and any separately admitted reports. The
+snapshot contains the existing `proven/pr-evidence/v1` record, the head git
+commit API verification, and run and job API responses keyed by run ID.
+`workflow_blob_sha` is the blob observed at the producer workflow revision.
+Preserve the original report text and URL in `reports`; the policy pins its
+authenticated SHA-256, subject and result field paths, and expected result.
+
+The capture source must be trusted independently of the subject PR. Keep the
+reviewed policy outside the checkout being assessed. A capture error produces
+an in-progress receipt with the URL and expected head. An offline receipt is
+valid only as of its stated observation time. Re-capture after any change to
+the head, rules, review state or workflow run attempt.

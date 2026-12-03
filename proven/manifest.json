@@ -40,8 +40,8 @@
     },
     {
       "artifact": "proven-coverage-collect",
-      "version": "0.1.1",
-      "sha256": "0f3e695362fe661ca1daaaa850720e685748e684181793aab47597c23795a354",
+      "version": "0.2.0",
+      "sha256": "eb1fad94dbc8216241633f1d87f171ccadff3abd5dc1655db1c95bbfa2bb3e5e",
       "template": "templates/proven-coverage-collect.yml",
       "install_path": ".github/workflows/proven-coverage-collect.yml",
       "history": [
@@ -57,6 +57,10 @@
         {
           "version": "0.1.1",
           "sha256": "0f3e695362fe661ca1daaaa850720e685748e684181793aab47597c23795a354"
+        },
+        {
+          "version": "0.2.0",
+          "sha256": "eb1fad94dbc8216241633f1d87f171ccadff3abd5dc1655db1c95bbfa2bb3e5e"
         }
       ]
     }

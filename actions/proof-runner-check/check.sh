@@ -17,10 +17,8 @@
 #   2  a proof project is present but its tool is not on PATH —
 #      NO CHECK WAS PERFORMED (status=not_run). Never a pass.
 #
-# Supported projects: Idris2 (*.ipkg -> idris2 --typecheck) and Lean
-# (lakefile.lean / lakefile.toml -> lake build). Callers must install
-# the toolchain first; the estate audit no longer runs this gate (the
-# language gates install their own provers).
+# Supported manifests: *.ipkg, lakefile.lean/toml, *.agda-lib, _CoqProject,
+# and Isabelle ROOT. Callers provision the compiler for each detected project.
 
 set -uo pipefail
 
@@ -40,35 +38,37 @@ cd "$dir" || { emit_status not_run; echo "::error::proof-runner-check: cannot en
 # not workspace projects, and building each as a project would multiply
 # the work and can fail on dependency default targets.
 declare -a projects=() tools=() rundirs=()
-# Discovery must fail closed: a find that cannot traverse the tree
-# (unreadable directory, I/O error) yields a partial — or empty — set,
-# and reporting passed/not_applicable over it would certify projects
-# that were never seen. Capture each find's output AND exit status;
-# process substitution would discard both the stderr and the status.
-disc_ipkg="$(mktemp)" || { emit_status not_run; echo "::error::proof-runner-check: cannot create a temp file — NO CHECK WAS PERFORMED (status=not_run)." >&2; exit 2; }
-disc_lake="$(mktemp)" || { emit_status not_run; echo "::error::proof-runner-check: cannot create a temp file — NO CHECK WAS PERFORMED (status=not_run)." >&2; exit 2; }
-if ! find . -path ./.git -prune -o -name '*.ipkg' -print > "$disc_ipkg" 2>/dev/null; then
+discovery_error() {
   emit_status not_run
-  echo "::error::proof-runner-check: proof-project discovery (find *.ipkg) did not complete — NO CHECK WAS PERFORMED (status=not_run)." >&2
+  echo "::error::proof project discovery did not complete — NO CHECK WAS PERFORMED." >&2
   exit 2
-fi
-if ! find . -path ./.git -prune -o -path '*/.lake' -prune -o \( -name 'lakefile.lean' -o -name 'lakefile.toml' \) -print > "$disc_lake" 2>/dev/null; then
-  emit_status not_run
-  echo "::error::proof-runner-check: proof-project discovery (find lakefile.*) did not complete — NO CHECK WAS PERFORMED (status=not_run)." >&2
-  exit 2
-fi
-while IFS= read -r f; do projects+=("$f"); tools+=(idris2); rundirs+=("."); done < <(sort "$disc_ipkg")
-while IFS= read -r f; do projects+=("$f"); tools+=(lake); rundirs+=("${f%/*}"); done < <(sort "$disc_lake")
-rm -f "$disc_ipkg" "$disc_lake"
+}
+scratch=$(mktemp -d) || discovery_error
+trap 'rm -rf -- "$scratch"' EXIT
+find . \( -name .git -o -name .lake \) -prune -o -type f \
+  \( -name '*.ipkg' -o -name lakefile.lean -o -name lakefile.toml -o -name '*.agda-lib' \
+     -o -name _CoqProject -o -name ROOT \) -print0 > "$scratch/projects" || discovery_error
+while IFS= read -rd '' project; do
+  case "${project##*/}" in
+    *.ipkg) tool=idris2 ;;
+    lakefile.*) tool=lake ;;
+    *.agda-lib) tool=agda ;;
+    _CoqProject) tool=coq_makefile; command -v rocq >/dev/null && tool=rocq ;;
+    ROOT) tool=isabelle ;;
+    *) discovery_error ;;
+  esac
+  projects+=("$project"); tools+=("$tool"); rundirs+=("${project%/*}")
+done < "$scratch/projects"
 
 if [ "${#projects[@]}" -eq 0 ]; then
   emit_status not_applicable
-  echo "::notice::proof-runner-check: no proof project (*.ipkg, lakefile.lean/toml) found — not applicable, no proofs were executed."
+  echo "::notice::proof-runner-check: no proof toolchain detected (no project manifest found) — not applicable, no proofs were executed."
   exit 0
 fi
 
 missing=()
 for t in "${tools[@]}"; do
+  if [[ $t == rocq || $t == coq_makefile ]]; then command -v make >/dev/null || missing+=("make"); fi
   command -v "$t" >/dev/null 2>&1 || missing+=("$t (for its proof project)")
 done
 if [ "${#missing[@]}" -gt 0 ]; then
@@ -77,6 +77,31 @@ if [ "${#missing[@]}" -gt 0 ]; then
   exit 2
 fi
 
+check_agda() (
+  local project_dir=$1
+  cd "$project_dir" || exit 1
+  # Let Agda interpret the library's include roots and dependencies. Tests
+  # outside those roots may deliberately contain uninhabited propositions.
+  rc=0; agda --safe --ignore-interfaces -v 1 --build-library > "$scratch/agda.log" 2>&1 || rc=$?
+  cat "$scratch/agda.log"
+  [[ $rc == 0 ]] && grep -q '^Checking ' "$scratch/agda.log" ||
+    { echo 'Agda did not successfully check a library module' >&2; exit 1; }
+)
+check_coq() (
+  local project_dir=$1 compiler=$2
+  cd "$project_dir" || exit 1
+  # coq_makefile requires its output in the current directory. Never
+  # overwrite a project makefile, even when users build concurrently.
+  mf=$(mktemp .proof-runner.XXXXXXXX) || exit 1
+  trap 'rm -f -- "$mf" "$mf.conf" ".$mf.d"' EXIT
+  local generator=(coq_makefile)
+  [[ $compiler != rocq ]] || generator=(rocq makefile)
+  "${generator[@]}" -f _CoqProject -o "$mf" || exit 1
+  sources=$("${generator[@]}" -sources-of -f _CoqProject) || exit 1
+  grep -Eq '\.v([[:space:]]|$)' <<<"$sources" ||
+    { echo 'Coq project contains no declared .v targets' >&2; exit 1; }
+  make -B -f "$mf" all
+)
 fail=0
 for i in "${!projects[@]}"; do
   case "${tools[$i]}" in
@@ -84,6 +109,11 @@ for i in "${!projects[@]}"; do
       echo "Running: idris2 --typecheck ${projects[$i]}"
       idris2 --typecheck "${projects[$i]}" \
         || { rc=$?; echo "::error::proof-runner-check: idris2 exited $rc on ${projects[$i]}."; fail=1; } ;;
+    agda) check_agda "${rundirs[$i]}" || fail=1 ;;
+    rocq|coq_makefile) check_coq "${rundirs[$i]}" "${tools[$i]}" || fail=1 ;;
+    isabelle)
+      (cd "${rundirs[$i]}" && grep -Eq '^[[:space:]]*session[[:space:]]' ROOT &&
+        isabelle build -c -D .) || fail=1 ;;
     lake)
       echo "Running: (cd ${rundirs[$i]} && lake build)"
       (cd "${rundirs[$i]}" && lake build) \

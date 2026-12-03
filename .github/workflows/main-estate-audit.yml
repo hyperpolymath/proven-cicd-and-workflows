@@ -51,8 +51,9 @@ name: Central Estate CI/CD Audit
 # So every gate is a remote ref at a FULL SHA and this workflow is
 # de-onboarded from actions.lock. The bare-by-SHA checkout fetches the CALLING
 # repo, so the gates audit the caller's tree, which is the design intent.
-# Gate IMPLEMENTATIONS are pinned to the SHA below: repin when actions/**
-# changes (tests/lock-transitive-closure.sh fails until you do).
+# Remote composites are pinned below. The affirmation and Zig scripts run
+# from the exact revision defining this job (job.workflow_sha, supplied by
+# GitHub). Their implementation and its caller can therefore land together.
 
 on:
   push:
@@ -94,7 +95,40 @@ jobs:
     name: governance
     runs-on: ubuntu-24.04
     steps:
+      - &suite-coordinate
+        name: Resolve the workflow revision from GitHub's job context
+        id: coordinate
+        env:
+          JOB_CONTEXT: ${{ toJSON(job) }}
+        run: |
+          set -euo pipefail
+          jq -er '
+            select(.workflow_repository | test("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")) |
+            select(.workflow_sha | test("^[0-9a-f]{40}$")) |
+            "repository=" + .workflow_repository, "sha=" + .workflow_sha
+          ' <<<"$JOB_CONTEXT" >> "$GITHUB_OUTPUT"
+      - &suite-checkout
+        name: Fetch the defining workflow's gate scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ steps.coordinate.outputs.repository }}
+          ref: ${{ steps.coordinate.outputs.sha }}
+          persist-credentials: false
+          path: .estate-suite
+          sparse-checkout: |
+            actions/affirmation-check
+            actions/zig-unified-api-adapter-check
+      - &suite-source
+        name: Verify and isolate gate scripts before checking out the subject
+        id: suite
+        env:
+          EXPECTED_SHA: ${{ steps.coordinate.outputs.sha }}
+        run: |
+          set -euo pipefail
+          [[ $EXPECTED_SHA =~ ^[0-9a-f]{40}$ && $(git -C .estate-suite rev-parse HEAD) == "$EXPECTED_SHA" ]]
+          mv -T -- .estate-suite "$RUNNER_TEMP/estate-suite"
       - id: checkout
+        if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -105,8 +139,8 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         uses: hyperpolymath/proven-cicd-and-workflows/actions/spdx-license-check@c519c4520afbfe48f16aceb0706d7cfb1d649994 # 2026-10-14 (#54)
       - name: Affirmation Document Gate
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        uses: hyperpolymath/proven-cicd-and-workflows/actions/affirmation-check@c519c4520afbfe48f16aceb0706d7cfb1d649994 # 2026-10-14 (#54)
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.suite.outcome == 'success' }}
+        run: bash "$RUNNER_TEMP/estate-suite/actions/affirmation-check/check.sh"
       - name: Academic Referencing Gate
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         uses: hyperpolymath/proven-cicd-and-workflows/actions/referencing-check@c519c4520afbfe48f16aceb0706d7cfb1d649994 # 2026-10-14 (#54)
@@ -157,7 +191,11 @@ jobs:
     name: languages
     runs-on: ubuntu-24.04
     steps:
+      - *suite-coordinate
+      - *suite-checkout
+      - *suite-source
       - id: checkout
+        if: ${{ !cancelled() }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -165,10 +203,10 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         uses: hyperpolymath/proven-cicd-and-workflows/actions/idris2-abi-check@c519c4520afbfe48f16aceb0706d7cfb1d649994 # 2026-10-14 (#54)
       - name: Zig UnifiedApiAdapter API Gate
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
-        uses: hyperpolymath/proven-cicd-and-workflows/actions/zig-unified-api-adapter-check@3c2d4028d7203097f3c54106556e20947f9e04ef
-        with:
-          paths: ${{ inputs.zig-ffi-paths }}
+        if: ${{ !cancelled() && steps.checkout.outcome == 'success' && steps.suite.outcome == 'success' }}
+        env:
+          FFI_PATHS: ${{ inputs.zig-ffi-paths }}
+        run: bash "$RUNNER_TEMP/estate-suite/actions/zig-unified-api-adapter-check/check.sh"
       - name: BoJ Cartridge Validation Gate
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         uses: hyperpolymath/proven-cicd-and-workflows/actions/boj-cartridge-check@c519c4520afbfe48f16aceb0706d7cfb1d649994 # 2026-10-14 (#54)

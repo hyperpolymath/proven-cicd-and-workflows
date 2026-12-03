@@ -87,6 +87,24 @@ if command -v gpg >/dev/null 2>&1; then
     exit 1
   fi
 
+  # Public GitHub commit envelopes: this suite's 006e737 and
+  # actions/checkout v4.1.0. Verify without network or the runner keyring.
+  envelope_home=$fixture/github-keys
+  mkdir -m 700 "$envelope_home"
+  gpg --homedir "$envelope_home" --batch --import "$here/github-web-flow.gpg" >/dev/null 2>&1
+  git init -q "$fixture/envelopes"
+  for entry in 'current 006e73705ad7a55a5f1d9361fbe547a752cb7144 968479A1AFF927E37D1A566BB5690EEEBB952194' \
+    'historical 8ade135a41bc03ea155e62e844d188df1ea18608 5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23'; do
+    read -r era revision fingerprint <<<"$entry"
+    signed=$(base64 -d "$here/../../tests/fixtures/affirmation/$era.commit.b64" |
+      git -C "$fixture/envelopes" hash-object -w -t commit --stdin)
+    [[ $signed == "$revision" ]]
+    # An expired historical key may have a nonzero overall verification
+    # exit. VALIDSIG proves the signature over these exact historical bytes.
+    GNUPGHOME=$envelope_home git -C "$fixture/envelopes" verify-commit --raw "$signed" > "$fixture/raw" 2>&1 || true
+    grep -q "^\[GNUPG:\] VALIDSIG $fingerprint " "$fixture/raw"
+  done
+
   signer_home=$fixture/signer-gnupg
   mkdir -m 700 "$signer_home"
   GNUPGHOME=$signer_home gpg --batch --quiet --passphrase '' \
@@ -109,8 +127,10 @@ if command -v gpg >/dev/null 2>&1; then
   fi
 
   # The runner's own keyring trusts the fixture key here; it must not count.
-  if run_check "$pgp_repo" GNUPGHOME="$signer_home"; then
-    echo "PGP signature from an unsupplied key unexpectedly passed" >&2
+  run_check "$pgp_repo" GNUPGHOME="$signer_home"
+  grep -q 'signature unverified: public key unavailable' "$fixture/out"
+  if grep -q 'verified with a trusted key' "$fixture/out"; then
+    echo 'unknown key was trusted' >&2
     exit 1
   fi
 
@@ -140,6 +160,17 @@ if command -v gpg >/dev/null 2>&1; then
     echo "missing trusted key file failed for the wrong reason" >&2
     exit 1
   fi
+
+  # GnuPG writes a revocation certificate on key creation. Revoke the
+  # same key and verify the unchanged signed object with the updated key.
+  sed 's/^:-----BEGIN/-----BEGIN/' "$signer_home"/openpgp-revocs.d/*.rev \
+    | GNUPGHOME="$signer_home" gpg --batch --import >/dev/null 2>&1
+  GNUPGHOME="$signer_home" gpg --armor --export > "$fixture/revoked.asc"
+  if run_check "$pgp_repo" AFFIRMATION_TRUSTED_GPG_KEYS="$fixture/revoked.asc"; then
+    echo 'revoked signing key unexpectedly passed' >&2
+    exit 1
+  fi
+  grep -q 'signature is bad, revoked' "$fixture/out"
 
   # A key that merely calls itself GitHub is not GitHub's key.
   impostor_home=$fixture/impostor-gnupg

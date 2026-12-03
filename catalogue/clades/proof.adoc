@@ -112,11 +112,11 @@ Run TLC on listed configs: must-pass configs must pass and must-refute configs m
 * link:../../templates/tla-gate-caller.yml[Caller template]
 
 [[proof-runner]]
-== Idris2 & Lean proof runner
+== Standalone project proof runner
 
 *`proof-runner` · proof-executor · tool-dependent*
 
-Run applicable Idris2 project typechecks and Lean lake builds.
+Discover and build Idris2, Lean, Agda, Coq/Rocq and Isabelle projects with their native tools.
 
 *Assurance boundary:* Not in default audit; a present project without its tool reports not_run, not success.
 
@@ -138,7 +138,7 @@ When abi.ipkg exists, scan selected ABI source paths for prohibited IO/unsafe pa
 
 *`zig-unified-api-adapter` · policy-gate · enforcing*
 
-Scan Zig files for direct std.fs/std.io usage prohibited by estate adapter policy.
+Scan selected Zig sources for direct filesystem and I/O namespace use. Permit the bounded fixedBufferStream constructor.
 
 *Assurance boundary:* Pattern check, not a Zig compiler invocation or proof of adapter correctness.
 

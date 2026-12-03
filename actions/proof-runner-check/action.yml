@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 name: 'Proof Runner Gate'
 description: >-
-  Runs the proof projects in the tree (Idris2 *.ipkg via
-  `idris2 --typecheck`, Lean lakefile via `lake build`) — for real. If
+  Runs declared Idris2, Lean, Agda, Coq/Rocq and Isabelle projects. If
   a project is present but its tool is not on PATH the gate reports
   status=not_run and exits 2 (NO CHECK WAS PERFORMED); with no proof
   project it reports not_applicable. Install the toolchain before this

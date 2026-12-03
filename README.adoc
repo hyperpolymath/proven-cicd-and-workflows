@@ -8,6 +8,8 @@ repository workflows together while preserving the current published coordinate.
 
 == Canonical repository and migration status
 
+The link:docs/assurance/ESTATE-AUDIT-CENSUS-2026-12-03.adoc[3 December 2026 consumer census] records the workflow revision, job count and last observed default-branch run for each repository in issue #43.
+
 [NOTE]
 ====
 This section came from `hyperpolymath/proven-cicd` when its history was merged
