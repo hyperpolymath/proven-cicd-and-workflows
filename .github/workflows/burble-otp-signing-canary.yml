@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MPL-2.0
+# One non-release trial. This provider never checks out or executes caller code.
+name: Burble OTP signing canary
+on:
+  workflow_call:
+    inputs:
+      artifact-id:
+        required: true
+        type: string
+    outputs:
+      bundle-id:
+        value: ${{ jobs.sign.outputs.bundle-id }}
+permissions: {}
+jobs:
+  sign:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      attestations: write
+    outputs:
+      bundle-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Bind the request to the Burble trial and check the uploaded archive
+        id: archive
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ARTIFACT_ID: ${{ inputs.artifact-id }}
+          EVENT_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REPOSITORY_ID" == 1182799830 && "$GITHUB_REPOSITORY_OWNER_ID" == 297579217 ]]
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/canary/burble-otp-signing ]]
+          [[ "$EVENT_BEFORE" == 67c8e9c053515ad3203b0a471aec6f85b01f3940 && "$GITHUB_RUN_ATTEMPT" == 1 ]]
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ ]]
+          api="repos/$GITHUB_REPOSITORY/actions"
+          gh api "$api/runs/$GITHUB_RUN_ID" | jq -e --arg sha "$GITHUB_SHA" '
+            .event == "push" and .head_sha == $sha and .run_attempt == 1 and
+            (.path | split("@")[0]) == ".github/workflows/burble-otp-signing-canary.yml" and
+            .head_branch == "canary/burble-otp-signing" and .repository.id == 1182799830' >/dev/null
+          artifact=$(gh api "$api/artifacts/$ARTIFACT_ID")
+          name="burble-otp-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          jq -e --arg name "$name" --arg sha "$GITHUB_SHA" --arg run "$GITHUB_RUN_ID" '
+            .expired == false and .name == $name and .workflow_run.head_sha == $sha and
+            .workflow_run.repository_id == 1182799830 and .workflow_run.id == ($run|tonumber)' <<<"$artifact" >/dev/null
+          digest=$(jq -er '.digest | select(test("^sha256:[0-9a-f]{64}$"))' <<<"$artifact")
+          cd "$RUNNER_TEMP"
+          gh api "$api/artifacts/$ARTIFACT_ID/zip" > transfer.zip
+          printf '%s  transfer.zip\n' "${digest#sha256:}" | sha256sum --check --status
+          archive=burble-otp-canary-linux-amd64.tar.gz
+          [[ "$(unzip -Z -h transfer.zip)" == *"number of entries: 1" ]]
+          [[ "$(unzip -Z1 transfer.zip)" == "$archive" ]]
+          unzip -p transfer.zip "$archive" > "$archive"
+          test -s "$archive"
+          sha=$(sha256sum "$archive")
+          echo "digest=sha256:${sha%% *}" >> "$GITHUB_OUTPUT"
+          jq -n --arg run "$GITHUB_RUN_ID" --arg artifact "$ARTIFACT_ID" --arg source "$GITHUB_SHA" \
+            '{purpose:"non-release OTP signing trial",run_id:$run,run_attempt:"1",artifact_id:$artifact,source_commit:$source}' \
+            > "$RUNNER_TEMP/burble-trial-predicate.json"
+      - name: Attest the non-release trial subject
+        id: attest
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d # v4.2.1
+        with:
+          subject-name: burble-otp-canary-linux-amd64.tar.gz
+          subject-digest: ${{ steps.archive.outputs.digest }}
+          predicate-type: https://github.com/metadatastician/burble/attestations/otp-canary/v1
+          predicate-path: ${{ runner.temp }}/burble-trial-predicate.json
+          create-storage-record: false
+      - name: Give the consumer the signed bundle
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: burble-otp-bundle-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.attest.outputs.bundle-path }}
+          if-no-files-found: error
+          retention-days: 7
