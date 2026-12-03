@@ -15,6 +15,8 @@ def job_row($p;$e;$b;$context):
   (if $observation.state=="Fail" then ["FAIL","current check failed"]
    elif $observation.state=="Pending" then ["PENDING","check is pending"]
    elif $observation.state!="Pass" then ["BLOCKED","current check: "+$observation.state]
+   elif any($e.required[]; .context==$context and .integration_id!=null and .integration_id!=15368)
+     then ["UNKNOWN","required context belongs to a different GitHub App"]
    elif $contract==null then ["UNKNOWN","required context has no reviewed execution contract"]
    elif $observation.source!="check_run" or $observation.conclusions!=["success"] then ["BLOCKED","missing unambiguous successful check run"]
    elif $run==null or $run.startup_failure or $run.status!="completed" or $run.conclusion!="success"
@@ -76,7 +78,10 @@ def readiness($p;$b;$reports):
      else $contexts[] | job_row($p;$e;$b;.) end,
      ($e.workflow_runs.head|group_by([.path,.event])[]|max_by(.id)|select(.startup_failure)) as $r |
        row($r.path;"BLOCKED";"latest workflow could not start";$e.head.sha;"https://github.com/\($p.repo)/actions/runs/\($r.id)";$r.id)] +
-    [(if $e.pull.review_threads_error!=null or $e.pull.review_threads==null or $e.pull.review_threads.truncated then ["UNKNOWN","incomplete review-thread read"]
+    [(if $e.pull.review_threads_error!=null or $e.pull.review_threads==null or $e.pull.review_threads.truncated
+        or ($e.pull.review_threads.total|natural|not) or ($e.pull.review_threads.unresolved|natural|not)
+        or $e.pull.review_threads.unresolved>$e.pull.review_threads.total
+        or ($e.pull.approvals|natural|not) or ($e.pull.required_approvals|natural|not) then ["UNKNOWN","incomplete review-thread read"]
       elif $e.pull.review_threads.unresolved!=0 or $e.pull.changes_requested then ["BLOCKED","reviews remain unresolved"]
       elif $e.pull.approvals < $e.pull.required_approvals then ["PENDING","required reviewer approval outstanding"]
       else ["PASS","review threads and required approvals checked"] end) as $v |
