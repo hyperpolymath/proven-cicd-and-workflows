@@ -87,6 +87,24 @@ if command -v gpg >/dev/null 2>&1; then
     exit 1
   fi
 
+  # Public GitHub commit envelopes: this suite's 006e737 and
+  # actions/checkout v4.1.0. Verify without network or the runner keyring.
+  envelope_home=$fixture/github-keys
+  mkdir -m 700 "$envelope_home"
+  gpg --homedir "$envelope_home" --batch --import "$here/github-web-flow.gpg" >/dev/null 2>&1
+  git init -q "$fixture/envelopes"
+  for entry in 'current 006e73705ad7a55a5f1d9361fbe547a752cb7144 968479A1AFF927E37D1A566BB5690EEEBB952194' \
+    'historical 8ade135a41bc03ea155e62e844d188df1ea18608 5DE3E0509C47EA3CF04A42D34AEE18F83AFDEB23'; do
+    read -r era revision fingerprint <<<"$entry"
+    signed=$(base64 -d "$here/../../tests/fixtures/affirmation/$era.commit.b64" |
+      git -C "$fixture/envelopes" hash-object -w -t commit --stdin)
+    [[ $signed == "$revision" ]]
+    # An expired historical key may have a nonzero overall verification
+    # exit. VALIDSIG proves the signature over these exact historical bytes.
+    GNUPGHOME=$envelope_home git -C "$fixture/envelopes" verify-commit --raw "$signed" > "$fixture/raw" 2>&1 || true
+    grep -q "^\[GNUPG:\] VALIDSIG $fingerprint " "$fixture/raw"
+  done
+
   signer_home=$fixture/signer-gnupg
   mkdir -m 700 "$signer_home"
   GNUPGHOME=$signer_home gpg --batch --quiet --passphrase '' \
