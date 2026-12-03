@@ -82,7 +82,7 @@
           "producer": {
             "oneOf": [
               { "type": "null" },
-              { "type": "object", "additionalProperties": false, "required": ["exists", "conditional", "workflow"], "properties": { "exists": { "type": "boolean" }, "conditional": { "type": "boolean" }, "workflow": { "type": ["string", "null"] } } }
+              { "type": "object", "additionalProperties": false, "required": ["exists", "conditional", "workflow"], "properties": { "exists": { "type": "boolean" }, "conditional": { "type": "boolean" }, "workflow": { "type": ["string", "null"] }, "on_pull_request": { "type": "boolean" }, "via": { "enum": ["job", "reusable", "text", "none"] } } }
             ]
           }
         }
