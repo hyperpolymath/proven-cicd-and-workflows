@@ -197,6 +197,30 @@ cases() {
   reset; resp 200 OK '{"statuses":[{"context":"CI/gate","state":"pending","description":"all green"}]}'; resp 201 Created '{}'
   ENVV=("${PS[@]}"); api 'post_status success "all green"; echo "rc=$?"'; ENVV=()
   chk "Silence: the same description in another state is written" "$(tail -n 1 <<< "$OUT")/$(NCALLS)" "rc=0/2"
+
+  echo "== the status writer shapes every description: no 4-byte character, 140 characters, same text compared =="
+  # sdesc <text> [extra env...]: what post_status POSTs for this text (the description argument), through the real writer
+  # the argument is passed through the environment: api() evals the snippet, so quoting stays out of the way
+  sdesc2() { local t=$1; shift; reset; resp 200 OK '{"statuses":[]}'; resp 201 Created '{}'
+    ENVV=("${PS[@]}" "DESC_IN=$t" "$@"); api 'post_status pending "$DESC_IN"'; ENVV=()
+    tail -n 1 "$Q/args" | tr '\037' '\n' | sed -n 's/^description=//p'; }
+  got=$(sdesc2 $'\xf0\x9f\x9f\xa1 CHECK: Groove Protocol Compliance')
+  chk "an emoji-led workflow name (U+1F7E1): the POSTed description is '? CHECK: Groove Protocol Compliance'" "$got" '? CHECK: Groove Protocol Compliance'
+  [[ -n $got && -z $(printf '%s' "$got" | LC_ALL=C grep -aP '[\xF0-\xF7]') ]] \
+    && ok "the POSTed description holds no byte in F0-F7 (no 4-byte character)" || bad "4-byte character left in '$got'"
+  chk "plain ASCII passes through byte-identical" "$(sdesc2 'required checks failed: Build, Lint (2 of 5)')" 'required checks failed: Build, Lint (2 of 5)'
+  chk "BMP non-ASCII is kept (e-acute, U+2713 check mark)" "$(sdesc2 $'caf\xc3\xa9 \xe2\x9c\x93 done')" $'caf\xc3\xa9 \xe2\x9c\x93 done'
+  chk "the same shaping under LC_ALL=C" "$(sdesc2 $'\xf0\x9f\x9f\xa1 CHECK \xe2\x9c\x93' LC_ALL=C)" $'? CHECK \xe2\x9c\x93'
+  long=$(printf 'é%.0s' $(seq 1 200))
+  got=$(sdesc2 "$long" LC_ALL=C)
+  chk "a 200-character text is cut to 140 characters ending in an ellipsis" "$(printf %s "$got" | jq -Rr "length")/$(printf %s "$got" | jq -Rr ".[-1:]")" "140/…"
+  printf '%s' "$got" | iconv -f UTF-8 -t UTF-8 > /dev/null 2>&1 && ok "the cut text is valid UTF-8 (no multibyte character split)" || bad "invalid UTF-8 after the cut"
+  got=$(sdesc2 $'\xf0\x9f\x9f\xa1\xf0\x9f\x94\xb4')
+  chk "a name that is only emoji yields a non-empty description ('??')" "$got" '??'
+  # the duplicate skip compares the shaped text, so a re-run with the same emoji name writes once, not every time
+  reset; resp 200 OK '{"statuses":[{"context":"CI/gate","state":"pending","description":"? CHECK: Groove"}]}'
+  ENVV=("${PS[@]}" "DESC_IN=$(printf '\xf0\x9f\x9f\xa1 CHECK: Groove')"); api 'post_status pending "$DESC_IN"; echo "rc=$?"'; ENVV=()
+  chk "the 1000-status skip compares the shaped text: an emoji name already standing as '?' is not written again" "$(tail -n 1 <<< "$OUT")/$(NCALLS)" "rc=0/1"
   reset; resp 500 'Server Error' '{"message":"boom"}'; resp 500 'Server Error' '{"message":"boom"}'
   ENVV=("${PS[@]}"); api 'post_status success "x"; echo "rc=$? flag=$CI_GATE_UNAVAILABLE"'; ENVV=()
   chk "Firing: an HTTP 500 is unavailable (2), never retried, and raises the flag" "$(tail -n 1 <<< "$OUT")/$(NCALLS)/$(SLEEPS)" "rc=2 flag=1/2/"
@@ -343,7 +367,7 @@ mutant "the wait is at least 1 s" '((wait >= 1)) || wait=1' 'true'
 mutant "the budget is enforced" 'if ((attempt >= API_MAX_ATTEMPTS || spent + wait > API_RETRY_BUDGET_SECONDS)); then' 'if ((attempt >= API_MAX_ATTEMPTS)); then'
 mutant "the attempt cap is enforced" 'if ((attempt >= API_MAX_ATTEMPTS || spent + wait > API_RETRY_BUDGET_SECONDS)); then' 'if ((spent + wait > API_RETRY_BUDGET_SECONDS)); then'
 mutant "a spent POST raises the flag" '((rc != 2)) || CI_GATE_UNAVAILABLE=1' 'true'
-mutant "a standing status is not rewritten" 'if [[ $(status_matches "$1" "$2") == same ]]; then' 'if false; then'
+mutant "a standing status is not rewritten" 'if [[ $(status_matches "$1" "$desc") == same ]]; then' 'if false; then'
 mutant "retry notices stay off stdout" '(retry budget ${spent}/${API_RETRY_BUDGET_SECONDS}s)" >&2' '(retry budget ${spent}/${API_RETRY_BUDGET_SECONDS}s)"'
 mutant "a 304 keeps the cached Link" 'else API_LINK=$(cat "$API_CACHE/$key.link" 2> /dev/null); fi' 'else :; fi'
 mutant "a 304 with a Link replaces the cached one" '{ printf '"'%s\\n'"' "$API_LINK" > "$API_CACHE/$key.link.new" && mv -f "$API_CACHE/$key.link.new" "$API_CACHE/$key.link"; } 2> /dev/null \' 'true \'
@@ -369,6 +393,7 @@ mutant "the status lookup's errors are not hidden" "'.statuses' \\
     | jq" "'.statuses' 2> /dev/null \\
     | jq"
 mutant "an unwritable ledger fails" 'mv -f "$API_RETRY_LEDGER.new" "$API_RETRY_LEDGER"; } 2> /dev/null || {' 'mv -f "$API_RETRY_LEDGER.new" "$API_RETRY_LEDGER"; } 2> /dev/null || true; [[ -n x ]] || {'
+mutant "post_status shapes the description" 'desc=$(status_description "$2")' 'desc=$2'
 mutant "the ledger is written" 'mv -f "$API_RETRY_LEDGER.new" "$API_RETRY_LEDGER"; }' 'true; }'
 mutant "the ledger is replaced whole, by a rename" 'echo $((spent + wait)) > "$API_RETRY_LEDGER.new" && mv -f "$API_RETRY_LEDGER.new" "$API_RETRY_LEDGER"' 'echo $((spent + wait)) > "$API_RETRY_LEDGER"'
 # No mutant for "only GET is conditional": a POST is never cached (no ETag is stored for it), so removing
