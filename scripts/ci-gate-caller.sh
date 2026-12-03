@@ -4,7 +4,7 @@
 # ci-gate-caller.sh — render and drift-check the CI/gate caller in a consumer checkout.
 #
 #   ci-gate-caller.sh render --suite DIR --suite-sha <40hex> --repo OWNER/NAME --checkout DIR
-#                            [--skip-consumer-checker]
+#                            [--skip-consumer-checker] [--context CTX]
 #   ci-gate-caller.sh check  --suite DIR --checkout DIR [--repo OWNER/NAME]
 #
 # render  Writes <checkout>/.github/workflows/ci-gate.yml from templates/ci-gate-caller.yml AS IT
@@ -58,17 +58,23 @@ yq --version 2>/dev/null | grep -q mikefarah || die 'mikefarah yq v4 required (h
 [[ $# -ge 1 ]] || usage
 mode=$1; shift
 [[ $mode == render || $mode == check ]] || usage
-suite='' sha='' repo='' checkout=''
+suite='' sha='' repo='' checkout='' ctx='' ctx_given=0
 skip_checker=0
+DEFAULT_CTX="CI/gate"
+# The commit-status context the caller publishes. Same guard as ci-gate.yml (1 to 128 characters, an
+# alphanumeric first, then [A-Za-z0-9._/-] with single interior spaces), so "CI/gate" and "CI / gate" pass.
+valid_ctx() { local c=$1; (( ${#c} >= 1 && ${#c} <= 128 )) && [[ $c =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]|\ [A-Za-z0-9._/-]){0,127}$ ]]; }
 while [[ $# -gt 0 ]]; do
   if [[ $1 == --skip-consumer-checker ]]; then skip_checker=1; shift; continue; fi
   [[ $# -ge 2 ]] || die "option $1 needs a value" 2
   case $1 in
-    --suite) suite=$2 ;; --suite-sha) sha=$2 ;; --repo) repo=$2 ;; --checkout) checkout=$2 ;;
+    --suite) suite=$2 ;; --suite-sha) sha=$2 ;; --repo) repo=$2 ;; --checkout) checkout=$2 ;; --context) ctx=$2; ctx_given=1 ;;
     *) die "unknown option $1" 2 ;;
   esac
   shift 2
 done
+[[ $ctx_given == 0 ]] || valid_ctx "$ctx" || die "--context '$ctx' is not a valid commit-status context (1-128 chars; single interior spaces)" 2
+[[ $mode == render || $ctx_given == 0 ]] || die "--context is a render option; check reads the context from the caller" 2
 [[ -n $suite && -d $suite ]]       || die '--suite DIR (a local clone of the suite) is required' 2
 [[ -n $checkout && -d $checkout ]] || die '--checkout DIR is required and must exist' 2
 git -C "$suite" rev-parse --git-dir >/dev/null 2>&1 || die "--suite $suite is not a git repository" 2
@@ -85,18 +91,18 @@ lock="$checkout/$LOCK_REL"
 
 # Template as it was at $1, with the pin substituted, into $2. Returns non-zero when absent.
 render_template() {
-  local at=$1 out=$2
+  local at=$1 out=$2 c=${3:-$DEFAULT_CTX}
   git -C "$suite" cat-file -e "${at}^{commit}" 2>/dev/null || return 3
   git -C "$suite" show "${at}:templates/ci-gate-caller.yml" > "$out.raw" 2>/dev/null || return 4
   grep -q '__CICD_SUITE_SHA__' "$out.raw" || return 5
-  sed "s/__CICD_SUITE_SHA__/$at/g" "$out.raw" > "$out"
+  sed "s/__CICD_SUITE_SHA__/$at/g; s|context: \"$DEFAULT_CTX\"|context: \"$c\"|g" "$out.raw" > "$out"
   ! grep -q '__CICD_SUITE_SHA__' "$out" || return 5
 }
 # Profile for $2 at $1 into $3, validated with the validator and schema AS THEY WERE at $1 (the
 # reusable workflow validates with the files at its own pinned SHA). 0 valid; 1 missing or invalid;
 # a pinned revision without the validator is a refusal too.
 profile_ok() {
-  local at=$1 r=$2 out=$3 v=$TMP/validator-$1
+  local at=$1 r=$2 out=$3 c=${4:-$DEFAULT_CTX} v=$TMP/validator-$1
   git -C "$suite" show "${at}:profiles/ci-gate/${r}.json" > "$out" 2>/dev/null || return 1
   if [[ ! -d $v ]]; then
     mkdir -p "$v/scripts" "$v/profiles/ci-gate" || return 1
@@ -104,7 +110,7 @@ profile_ok() {
       && git -C "$suite" show "${at}:profiles/ci-gate/validate.jq" > "$v/profiles/ci-gate/validate.jq" 2>/dev/null \
       || { rm -rf "$v"; return 1; }
   fi
-  bash "$v/scripts/validate-ci-gate-profile.sh" "$out" "$r" >/dev/null 2>&1 || return 1
+  bash "$v/scripts/validate-ci-gate-profile.sh" "$out" "$r" "$c" >/dev/null 2>&1 || return 1
 }
 # True when workflow file $1 has a job whose `uses:` is the suite's tamper-guard reusable (block or
 # flow style; parsed, not grepped). An unparseable file is an error, not "no".
@@ -164,14 +170,14 @@ lock_state() { # ci-gate.yml entry: absent | empty | leaf (a yq error is an erro
 if [[ $mode == render ]]; then
   [[ -n $sha && -n $repo ]] || die 'render needs --suite-sha and --repo' 2
   is_sha "$sha" || die "--suite-sha must be a lowercase 40-hex commit SHA, got '$sha'"
-  render_template "$sha" "$TMP/caller.yml" || {
+  render_template "$sha" "$TMP/caller.yml" "${ctx:-$DEFAULT_CTX}" || {
     case $? in
       3) die "suite commit $sha not found in $suite" ;;
       4) die "templates/ci-gate-caller.yml does not exist at $sha" ;;
       *) die "template at $sha has no __CICD_SUITE_SHA__ placeholder" ;;
     esac
   }
-  profile_ok "$sha" "$repo" "$TMP/profile.json" \
+  profile_ok "$sha" "$repo" "$TMP/profile.json" "${ctx:-$DEFAULT_CTX}" \
     || die "profiles/ci-gate/$repo.json is missing or invalid at $sha; refusing to render a gate that would fail closed"
   [[ ! -f $lock ]] || lock_check_schema   # refuse an untested lock before anything is written
   collect guards guard_files              # inspect every guard-named workflow before anything is written
@@ -264,7 +270,16 @@ else
     flag pin-not-40hex "'${pins[0]}' is not a lowercase 40-hex SHA"
   else
     pin=${pins[0]}
-    if render_template "$pin" "$TMP/expected.yml"; then
+    # The context is a per-repository value (a repository whose ruleset spells it "CI / gate"): read it from the
+    # caller itself, require ONE valid value, and compare against the template rendered with that value.
+    cctx=$DEFAULT_CTX
+    ctx_txt=$(sed -nE 's/^[[:space:]]*context:[[:space:]]*"([^"]*)"[[:space:]]*(#.*)?$/\1/p' "$caller" | sort -u) || die "cannot read $caller" 2
+    if [[ -n $ctx_txt ]]; then
+      if [[ $(wc -l <<<"$ctx_txt") -gt 1 ]]; then flag context-inconsistent "$CALLER_REL carries different contexts: $(tr '\n' '|' <<<"$ctx_txt")"
+      elif ! valid_ctx "$ctx_txt"; then flag context-invalid "'$ctx_txt' is not a valid commit-status context"
+      else cctx=$ctx_txt; fi
+    fi
+    if render_template "$pin" "$TMP/expected.yml" "$cctx"; then
       cmp -s "$TMP/expected.yml" "$caller" || flag caller-differs "$CALLER_REL differs from templates/ci-gate-caller.yml at its own pin ${pin:0:12}"
     else
       case $? in
@@ -273,7 +288,7 @@ else
       esac
     fi
     if [[ -n $repo ]]; then
-      profile_ok "$pin" "$repo" "$TMP/profile.json" || flag profile-missing "profiles/ci-gate/$repo.json missing or invalid at pin ${pin:0:12}"
+      profile_ok "$pin" "$repo" "$TMP/profile.json" "$cctx" || flag profile-missing "profiles/ci-gate/$repo.json missing or invalid at pin ${pin:0:12}"
     fi
   fi
 fi
