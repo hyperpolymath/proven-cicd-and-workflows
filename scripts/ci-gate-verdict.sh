@@ -83,10 +83,16 @@ evf=$(mktemp) || fail 'ci-gate: cannot create a temporary file'
 trap 'rm -f "$keptf" "$evf"' EXIT
 if [[ -n $baseev ]]; then
   [[ -f $baseev ]] || fail 'ci-gate: base evidence file is missing'
-  jq -e 'type == "object" and (.base_sha | type == "string" and test("^[0-9a-f]{40}$")) and (.base_ref | type == "string" and length > 0)
-         and (.strict | type == "boolean") and (.unreadable | type == "boolean") and (.entries | type == "object")' "$baseev" >/dev/null 2>&1 \
+  # ONE document, validated whole and then used as that same document: slurped, so a second document (valid or
+  # not) is refused instead of being read by -e as the last and by the evaluator as the first. Every entry must
+  # have the schema shape: a SIG has a numeric-or-null failed_count and a tests array of strings; anything else is
+  # malformed evidence, never silently ignored. Absent entries and weak signatures (failed_count null) are valid.
+  jq -s -e 'def sig: type == "object" and (.failed_count | . == null or type == "number") and (.tests | type == "array" and all(.[]; type == "string"));
+            def entry: type == "object" and (.head | sig) and (.base | type == "object" and (.state | type == "string") and (.sig | sig) and (.red_since | . == null or type == "number"));
+            length == 1 and (.[0] | type == "object" and (.base_sha | type == "string" and test("^[0-9a-f]{40}$")) and (.base_ref | type == "string" and length > 0)
+              and (.strict | type == "boolean") and (.unreadable | type == "boolean") and (.entries | type == "object" and all(.[]; entry)))' "$baseev" >/dev/null 2>&1 \
     || fail 'ci-gate: base evidence is malformed; no inheritance can be shown'
-  cp "$baseev" "$evf" || fail 'ci-gate: cannot read the base evidence'
+  jq -c . "$baseev" > "$evf" || fail 'ci-gate: cannot read the base evidence'
 else
   echo null > "$evf"
 fi
@@ -119,6 +125,7 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
   # Anything else blocks, as before: a weak or incomplete signature never establishes inheritance.
   ($evw[0]) as $ev |
   def complete($s): $s != null and ($s.failed_count | type) == "number" and $s.failed_count > 0
+    and (($s.tests | type) == "array") and ($s.tests | all(.[]; type == "string"))
     and (($s.tests // []) | length) == $s.failed_count and (($s.tests // []) | unique | length) == $s.failed_count;
   def inherits($e): $e != null and $e.base != null and $e.base.state == "failure" and complete($e.head) and complete($e.base.sig)
     and (($e.head.tests - $e.base.sig.tests) | length) == 0

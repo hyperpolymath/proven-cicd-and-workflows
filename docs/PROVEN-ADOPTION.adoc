@@ -82,10 +82,21 @@ with no command and no N/A reason and no unexpired waiver, an empty reason, a
 test run that executed zero tests, and any skipped or cancelled job all fail
 `proven / verdict`.
 
-Bench classes: Unacceptable (more than 50% worse than baseline) blocks;
-Acceptable (20 to 50% worse) fails until a reviewer applies the
-`bench-approved` label; Ordinary (within 20%) and Extraordinary (better by more
-than 20%) pass. With no history and `baselining` unset the bench fails.
+Bench classes are judged against a tolerance T: Unacceptable (more than 2.5 x T
+worse than baseline) blocks; Acceptable (T to 2.5 x T worse) fails until a
+reviewer applies the `bench-approved` label; Ordinary (within T) and
+Extraordinary (better by more than T) pass. T = max(20%, 3 x spread), where the
+spread is the coefficient of variation of the last 10 main samples (below 3
+samples there is no spread and T is 20%, so the band is the old 20 / 50). Three
+sigma because a shared runner swings by more than a fixed 20% (rsr-template
+main read +0.12% and +21.41% on unrelated commits a minute apart) and three
+sigma keeps a false alarm on pure noise near 0.3% a run. A baseline whose T
+would exceed 35% is `TooNoisy`: no verdict, the bench fails closed, and the
+cap guarantees that a 2x slowdown is Unacceptable whenever a verdict is given.
+Each measurement is the MEDIAN of `BENCH_RUNS` timed runs (default 5, from 5 to
+25) after one discarded warm-up run, so the bench command runs `BENCH_RUNS` + 1
+times per job: keep it short enough for the job timeout. With no history and
+`baselining` unset the bench fails.
 
 == 3. Required check names (org ruleset)
 
@@ -168,3 +179,19 @@ declares it N/A with a reason, or a time-boxed waiver.
 * Node dependency preparation follows the lockfile: `bun.lock`/`bun.lockb` runs `bun install --frozen-lockfile` (bun installed by `npm install -g bun@<bun_version input, default 1.4.5>` when absent), `pnpm-lock.yaml` runs `pnpm install --frozen-lockfile`, `yarn.lock` runs `yarn install --immutable`, `package-lock.json` runs `npm ci`; no lockfile fails closed. This lets a repo satisfy the estate npm-tier-4 policy (no package-lock.json) and still run the node lane.
 * `just` is provisioned (taiki-e/install-action, already allow-listed) for any category job whose command mentions `just`, so justfile-recipe detection works on a bare runner (echidna#531 hit `just: command not found`).
 * Zero-test detection covers rust, elixir, go, python, node, zig and shell, and `all` accepts any recognised count line (cargo `running N tests`, ExUnit, TAP `1..N`/`ok`, `N passed`, zig `All N tests passed`). A language with no parser fails closed instead of passing on exit status. The default zig unit command is `zig build test --summary all`, so a passing run prints a count. The shell parser takes only anchored count forms, so a bare `ok` or `PASS` is not a pass; `all` also accepts Bun `N pass` and `Ran N tests across`.
+
+== Taxonomy census (W49 S10, advisory)
+
+`.proven.toml` may carry a `[taxonomy]` table declaring every category of the standards list (`metadatastician/standards`, `TESTING-TAXONOMY.adoc`, 18 categories). Each key is a category id (`unit`, `p2p`, `e2e`, `build`, `execution-runtime`, `reflexive`, `lifecycle`, `smoke`, `property`, `mutation`, `fuzz`, `contract`, `regression`, `chaos`, `compatibility`, `proof-regression`, `type-safe`, `drift`) and each value is one of:
+
+[source,toml]
+----
+[taxonomy]
+unit = "enforced"                                  # a gate here runs it and it can fail a required verdict
+fuzz = { na = "no parser or network surface" }     # not applicable: a reason of at least 8 characters
+e2e  = { planned = "2026-12-31" }                  # planned until a date; past the date it is a warning
+----
+
+`proven-gate census REPO_DIR... [--today YYYY-MM-DD] [--json] [--strict]` prints one table (rows: categories, columns: repositories) and warnings: an undeclared category, an `na` with no real reason, a `planned` date that has passed or is malformed, a key that is not one of the 18. *Advisory*: it exits 0 with warnings; `--strict` (wave 2) exits 1 on any warning; an unreadable or invalid manifest is exit 2, never an empty census. It reports what a repository *declares*; it does not run, count or verify a category (that is the gate's and layer 2's job), and its JSON says so (`"declared_not_verified": true`).
+
+Not done: a scheduled census job over the pilot repositories (the command needs each repository's checkout; the hub can run it), and no pilot repository other than this one declares a `[taxonomy]` yet, so a pilot census today would show 18 undeclared per repository.
