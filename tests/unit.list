@@ -35,3 +35,4 @@ ci-gate-differential
 proven-bench-run
 ci-gate-base-evidence
 coverage-projects
+pr-readiness
