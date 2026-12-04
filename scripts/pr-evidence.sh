@@ -5,7 +5,7 @@
 # docs/design/CI-PROGRAMME-2026-W49.adoc sections 3.2 and Appendix A). It collects facts. It derives
 # NO verdict: the verdict function (S3, squabble-core) reads this record and nothing else.
 #
-# Usage: bash scripts/pr-evidence.sh OWNER/REPO PR_NUMBER [--producers FILE] [--profile FILE]
+# Usage: bash scripts/pr-evidence.sh OWNER/REPO PR_NUMBER [--producers FILE] [--profile FILE] [--head-only]
 # Output: one JSON document on stdout, valid against docs/design/pr-verdict/evidence.schema.json.
 # Exit: 0 record written; 2 usage or tool error; 3 evidence could not be read (API refusal, rate limit
 # past the retry budget, malformed answer). A partial record is never printed: absence of evidence is
@@ -21,6 +21,7 @@
 #                      "conditional": false}} built from a checkout of the base (Appendix A step 9).
 #                      Without it `producers` is null and the verdict cannot say Phantom or TriggerGap.
 #   --profile FILE     a profiles/ci-gate profile (default: this repository's profile for REPO, if any).
+#   --head-only        omit base-side workflow observations for advisory readiness. Keep base identity and policy.
 # Environment:
 #   PROVEN_CICD_SHA      the proven-cicd commit whose profile and template were used (recorded)
 #   EVIDENCE_NOW         test hook: the evidence_at timestamp (default: now, UTC)
@@ -31,14 +32,15 @@
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
-usage() { echo 'usage: pr-evidence.sh OWNER/REPO PR_NUMBER [--producers FILE] [--profile FILE]' >&2; exit 2; }
+usage() { echo 'usage: pr-evidence.sh OWNER/REPO PR_NUMBER [--producers FILE] [--profile FILE] [--head-only]' >&2; exit 2; }
 [[ $# -ge 2 && $1 =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ && $2 =~ ^[1-9][0-9]*$ ]] || usage
 repo=$1 number=$2; shift 2
-producers_file='' profile_file=''
+producers_file='' profile_file='' head_only=false
 while (($#)); do
   case $1 in
     --producers) [[ $# -ge 2 && -f $2 ]] || usage; producers_file=$2; shift 2 ;;
     --profile) [[ $# -ge 2 && -f $2 ]] || usage; profile_file=$2; shift 2 ;;
+    --head-only) head_only=true; shift ;;
     *) usage ;;
   esac
 done
@@ -110,15 +112,30 @@ list "repos/$repo/pulls?state=open&per_page=100" '.' > "$WORK/open-prs.json"
 
 # ---- required set: ruleset contexts and classic protection (intent), plus the profile ----
 list "repos/$repo/rules/branches/$ebase?per_page=100" '.' > "$WORK/rules.json"
-prot=$(get_opt "repos/$repo/branches/$ebase/protection/required_status_checks")
-jq -n --argjson rules "$(cat "$WORK/rules.json")" --argjson prot "$prot" '
+get "repos/$repo/branches/$ebase"
+# The branch response distinguishes explicitly disabled classic protection
+# from an unavailable protection read. Rulesets are read separately above.
+if jq -e '.protection.enabled == false' "$API_BODY" >/dev/null; then
+  echo null > "$WORK/classic.json"
+else
+  get "repos/$repo/branches/$ebase/protection"
+  jq -e 'type == "object" and has("required_status_checks") and
+    has("required_pull_request_reviews") and has("required_conversation_resolution")' "$API_BODY" >/dev/null ||
+    die3 'classic branch protection response incomplete'
+  cp "$API_BODY" "$WORK/classic.json"
+fi
+jq -n --slurpfile rules "$WORK/rules.json" --slurpfile classic "$WORK/classic.json" '
+  $rules[0] as $rules | ($classic[0].required_status_checks // {}) as $prot |
   { contexts: ([ $rules[] | select(.type == "required_status_checks") as $r
         | $r.parameters.required_status_checks[]?
         | {context, source: "ruleset", ruleset_id: ($r.ruleset_id // null), integration_id: (.integration_id // null)} ]
-      + [ ($prot // {}) | (.checks // [])[]? | {context, source: "classic", ruleset_id: null, integration_id: (.app_id // null)} ]
-      + [ ($prot // {}) | select((.checks // []) == []) | (.contexts // [])[]? | {context: ., source: "classic", ruleset_id: null, integration_id: null} ]),
-    requires_thread_resolution: any($rules[]; .type == "required_review_thread_resolution"),
-    required_approvals: ([ $rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count // 0 ] | max // 0) }' > "$WORK/policy.json"
+      + [ ($prot.checks // [])[] | {context, source: "classic", ruleset_id: null, integration_id: (.app_id // null)} ]
+      + [ $prot | select((.checks // []) == []) | (.contexts // [])[] | {context: ., source: "classic", ruleset_id: null, integration_id: null} ]),
+    requires_thread_resolution: (($classic[0].required_conversation_resolution.enabled // false) or
+      any($rules[]; .type == "required_review_thread_resolution" or
+        (.type == "pull_request" and .parameters.required_review_thread_resolution == true))),
+    required_approvals: ([($classic[0].required_pull_request_reviews.required_approving_review_count // 0),
+      ($rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count // 0)] | max) }' > "$WORK/policy.json"
 if [[ -z $profile_file && -f $ROOT/profiles/ci-gate/$repo.json ]]; then profile_file=$ROOT/profiles/ci-gate/$repo.json; fi
 if [[ -n $profile_file ]]; then
   jq -c '[.checks[] | {context: .job, source: "profile", ruleset_id: null, integration_id: null, workflow: .workflow}]' "$profile_file" > "$WORK/profile-ctx.json"
@@ -228,7 +245,7 @@ workflow_runs_at() {
 head_obs=$(observations_at "$head")
 head_runs=$(workflow_runs_at "$head")
 tip_obs='null' tip_runs='[]' mb_obs='null' nearest='{}'
-if [[ $base_exists == true ]]; then
+if [[ $base_exists == true && $head_only == false ]]; then
   tip_obs=$(observations_at "$tip"); tip_runs=$(workflow_runs_at "$tip")
   mb_obs=$(observations_at "$merge_base")
   # Nearest commit on the base chain tip..merge-base (bounded) with a COMPLETED observation of each context.

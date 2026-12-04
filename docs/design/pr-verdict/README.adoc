@@ -54,6 +54,25 @@ commit API verification, and run and job API responses keyed by run ID.
 Preserve the original report text and URL in `reports`; the policy pins its
 authenticated SHA-256, subject and result field paths, and expected result.
 
+For an advisory receipt, run
+`bash scripts/pr-evidence.sh OWNER/REPO PR_NUMBER --head-only` to capture the
+current head and its policy without walking historical base observations.
+Add `--profile FILE` when the reviewed execution requirements supplement the
+repository ruleset. An explicit disabled classic protection flag permits a
+ruleset-only capture. Active classic branch protection requires a complete
+read of the protection record.
+
+On 4 December 2026, a reviewed Agda job in
+https://github.com/JoshuaJewell/MetaManifold-WebUI/pull/72[MetaManifold-WebUI PR #72]
+produced `READY_FOR_APPROVAL` for that advisory policy. The workflow source at
+the recorded merge commit and the ordered validator steps matched
+https://github.com/JoshuaJewell/MetaManifold-WebUI/actions/runs/43990588610[its successful GitHub run].
+The same capture on
+https://github.com/hyperpolymath/odds-and-sods-package-manager/pull/143[OPSM PR #143]
+produced `IN_PROGRESS`. It found startup failures and unresolved review
+threads. Its rule-required contexts still need reviewed execution contracts
+for a positive receipt.
+
 The capture source must be trusted independently of the subject PR. Keep the
 reviewed policy outside the checkout being assessed. A capture error produces
 an in-progress receipt with the URL and expected head. An offline receipt is

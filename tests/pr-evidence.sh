@@ -74,6 +74,7 @@ put "$R/pulls/7/files?per_page=100&page=2" <<< '[{"filename":".github/workflows/
 put "$R/pulls/7/reviews?per_page=100&page=1" <<< '[{"user":{"login":"bob"},"state":"CHANGES_REQUESTED","submitted_at":"2026-11-30T10:00:00Z"},{"user":{"login":"bob"},"state":"COMMENTED","submitted_at":"2026-11-30T11:00:00Z"}]'
 put "$R/pulls?state=open&per_page=100&page=1" <<< "[{\"number\":7,\"state\":\"open\",\"title\":\"Fix widget\",\"user\":{\"login\":\"alice\",\"type\":\"User\"},\"head\":{\"sha\":\"$H\",\"ref\":\"fix\",\"repo\":{\"full_name\":\"o/r\"}}},{\"number\":9,\"state\":\"open\",\"title\":\"Fix widget again\",\"user\":{\"login\":\"alice\",\"type\":\"User\"},\"head\":{\"sha\":\"$(printf 'f%.0s' {1..40})\",\"ref\":\"fix\",\"repo\":{\"full_name\":\"o/r\"}}}]"
 put "$R/rules/branches/main?per_page=100&page=1" <<< '[{"type":"required_status_checks","ruleset_id":5,"parameters":{"required_status_checks":[{"context":"build","integration_id":15368},{"context":"test","integration_id":15368},{"context":"deploy"},{"context":"slow"},{"context":"partial"}]}},{"type":"required_review_thread_resolution","ruleset_id":5},{"type":"pull_request","ruleset_id":5,"parameters":{"required_approving_review_count":1}}]'
+put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":false}}'
 echo '{"schema_version":2,"repository":"o/r","checks":[{"job":"lint","workflow":".github/workflows/lint.yml"}]}' > "$work/profile.json"
 # head: build pass; test fail (strong); deploy fail (billing, zero steps); slow fail (weak, boilerplate only); lint absent (start failure)
 put "$R/commits/$H/check-runs?filter=latest&per_page=100&page=1" <<< '{"check_runs":[
@@ -167,6 +168,30 @@ jq -c '.mergeable=true | .mergeable_state="clean"' "$fx/$(key $R/pulls/7).json" 
 run > "$work/settle.json" 2> /dev/null
 jq -e '.pull.mergeable==true and .pull.mergeable_state=="clean"' "$work/settle.json" > /dev/null
 ok 'null mergeable that settles on the second re-read is recorded as computed'
+
+# A ruleset-only branch needs no admin-only classic protection read.
+! grep -q 'branches/main/protection' "$CALLS"
+ok 'explicitly disabled classic protection uses the readable rulesets'
+
+put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":true}}'
+rc=0; run > "$work/inaccessible.json" 2> "$work/inaccessible.err" || rc=$?
+[[ $rc == 3 && ! -s $work/inaccessible.json ]]
+grep -q 'cannot read repos/o/r/branches/main/protection' "$work/inaccessible.err"
+ok 'an unavailable active classic rule refuses capture'
+put "$R/branches/main/protection" <<< '{"required_status_checks":{"checks":[{"context":"classic-check","app_id":15368}]},"required_pull_request_reviews":{"required_approving_review_count":2},"required_conversation_resolution":{"enabled":true}}'
+run > "$work/classic.json" 2> /dev/null
+jq -e '(.required|any(.context=="classic-check" and .sources==["classic"])) and
+  .pull.required_approvals==2 and .pull.requires_thread_resolution==true' "$work/classic.json" >/dev/null
+ok 'active classic rules contribute status checks, approvals and conversation resolution'
+put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":false}}'
+
+# Advisory receipts use the current head, never historical verdict evidence.
+: > "$CALLS"
+run --head-only > "$work/head-only.json" 2>/dev/null
+jq -e '.obs.head.build.state=="Pass" and .base.tip!=null and .obs.base_tip==null and
+  .obs.merge_base==null and .obs.base_nearest=={} and .workflow_runs.base_tip==[]' "$work/head-only.json" >/dev/null
+! grep -Fq "commits?sha=$T" "$CALLS"
+ok 'head-only capture keeps policy but omits unrelated historical observations'
 
 # GraphQL refused (cloud sessions): record the reason, do not guess a thread count
 GRAPHQL=refused run > "$work/nogql.json" 2> /dev/null
