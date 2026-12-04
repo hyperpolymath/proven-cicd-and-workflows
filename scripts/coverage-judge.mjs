@@ -34,6 +34,21 @@ function readLcov(bytes, add) {
   requireThat(file === null, 'incomplete LCOV record');
 }
 
+function llvmLineBounds(file) {
+  requireThat(Array.isArray(file.segments) && file.segments.length > 0, 'missing LLVM coverage positions');
+  let last = 0;
+  let end = 0;
+  for (const [line, column, , hasCount] of file.segments) {
+    requireThat(integer(line) && line > 0 && integer(column) && column > 0 && typeof hasCount === 'boolean',
+      'invalid LLVM coverage position');
+    if (hasCount) last = Math.max(last, line);
+    // An uncounted boundary at the first column may end on the line after EOF.
+    end = Math.max(end, line - (!hasCount && column === 1 ? 1 : 0));
+  }
+  requireThat(last > 0, 'LLVM report has no counted positions');
+  return Math.max(last, end, file.summary.lines.count);
+}
+
 function linesByFile(bytes, language) {
   const files = new Map();
   function add(name, lines, hit, last = lines) {
@@ -44,7 +59,9 @@ function linesByFile(bytes, language) {
   if (language === 'rust') {
     const llvm = JSON.parse(bytes);
     requireThat(llvm.type === 'llvm.coverage.json.export' && llvm.data.length === 1, 'expected LLVM coverage export');
-    for (const file of llvm.data[0].files) add(file.filename, file.summary.lines.count, file.summary.lines.covered);
+    for (const file of llvm.data[0].files) {
+      add(file.filename, file.summary.lines.count, file.summary.lines.covered, llvmLineBounds(file));
+    }
   } else {
     readLcov(bytes, add);
   }
@@ -59,7 +76,7 @@ function sourceTotals(workspace, commit, sources, files, id) {
     const entry = execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', workspace, '--literal-pathspecs', 'ls-tree', '-z', commit, '--', source]).toString();
     requireThat(/^100(644|755) blob /.test(entry), 'source is absent from subject: ' + source);
     const blob = execFileSync('/usr/bin/git', ['--no-replace-objects', '-C', workspace, 'cat-file', 'blob', commit + ':' + source], {maxBuffer: 64 * 1024 * 1024});
-    const physicalLines = blob.toString().split('\n').length - (blob.at(-1) === 10 ? 1 : 0);
+    const physicalLines = blob.length === 0 ? 0 : blob.toString().split('\n').length - (blob.at(-1) === 10 ? 1 : 0);
     requireThat(files.get(source).last <= physicalLines, 'coverage extends beyond committed source ' + source);
     lines += files.get(source).lines; hit += files.get(source).hit;
   }

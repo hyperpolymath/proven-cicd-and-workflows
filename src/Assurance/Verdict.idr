@@ -230,8 +230,8 @@ memberAcceptable (x :: xs) Here accepted = fst (soAnd accepted)
 memberAcceptable (y :: ys) (There later) accepted =
   memberAcceptable ys later (snd (soAnd {a = acceptable y} accepted))
 
-||| No member at any position in a passing list can violate the admission
-||| rule. The adapter must still enumerate and authenticate its observations.
+||| Every member of a passing list satisfies acceptable. Optional observations
+||| may qualify through a justified skip. The adapter enumerates and authenticates observations.
 export
 passedMemberAcceptable : (xs : List Observation) -> decide xs = Passed ->
                          Elem x xs -> So (acceptable x)

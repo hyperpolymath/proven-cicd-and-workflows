@@ -102,6 +102,14 @@ check_coq() (
     { echo 'Coq project contains no declared .v targets' >&2; exit 1; }
   make -B -f "$mf" all
 )
+check_isabelle() (
+  local project_dir=$1
+  cd "$project_dir" || exit 1
+  isabelle sessions -D . > "$scratch/isabelle-sessions" || exit 1
+  [[ -s $scratch/isabelle-sessions ]] ||
+    { echo 'Isabelle found no sessions declared for this project' >&2; exit 1; }
+  isabelle build -c -D .
+)
 fail=0
 for i in "${!projects[@]}"; do
   case "${tools[$i]}" in
@@ -111,9 +119,7 @@ for i in "${!projects[@]}"; do
         || { rc=$?; echo "::error::proof-runner-check: idris2 exited $rc on ${projects[$i]}."; fail=1; } ;;
     agda) check_agda "${rundirs[$i]}" || fail=1 ;;
     rocq|coq_makefile) check_coq "${rundirs[$i]}" "${tools[$i]}" || fail=1 ;;
-    isabelle)
-      (cd "${rundirs[$i]}" && grep -Eq '^[[:space:]]*session[[:space:]]' ROOT &&
-        isabelle build -c -D .) || fail=1 ;;
+    isabelle) check_isabelle "${rundirs[$i]}" || fail=1 ;;
     lake)
       echo "Running: (cd ${rundirs[$i]} && lake build)"
       (cd "${rundirs[$i]}" && lake build) \
