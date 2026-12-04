@@ -118,9 +118,17 @@ get "repos/$repo/branches/$ebase"
 if jq -e '.protection.enabled == false' "$API_BODY" >/dev/null; then
   echo null > "$WORK/classic.json"
 else
+  summary_requires_checks=$(jq -c '
+    .protection.required_status_checks // {} |
+    ((.enforcement_level // "off") != "off" or
+      ((.contexts // []) | length) > 0 or ((.checks // []) | length) > 0)
+  ' "$API_BODY")
   get "repos/$repo/branches/$ebase/protection"
-  jq -e '
+  jq -e --argjson expects_checks "$summary_requires_checks" '
     (.url | type == "string" and startswith("https://api.github.com/repos/") and endswith("/protection")) and
+    (($expects_checks | not) or
+      ((.required_status_checks.checks // []) | length) > 0 or
+      ((.required_status_checks.contexts // []) | length) > 0) and
     (.required_status_checks | . == null or
       (type == "object" and ((.checks // []) | type == "array" and all(.[]; .context | type == "string")) and
         ((.contexts // []) | type == "array" and all(.[]; type == "string")))) and

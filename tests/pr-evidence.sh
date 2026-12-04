@@ -187,6 +187,12 @@ put "$R/branches/main/protection" <<< '{"url":"https://api.github.com/repos/o/r/
 run --head-only > "$work/classic-admins.json" 2>/dev/null
 jq -e 'all(.required[].sources[]; . != "classic")' "$work/classic-admins.json" >/dev/null
 ok 'classic protection with no check or review sections preserves ruleset requirements'
+put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"everyone","contexts":["classic-check"]}}}'
+rc=0; run --head-only > "$work/disagreed-classic.json" 2> "$work/disagreed-classic.err" || rc=$?
+[[ $rc == 3 && ! -s $work/disagreed-classic.json ]]
+grep -q 'classic branch protection response malformed' "$work/disagreed-classic.err"
+ok 'a full response missing enabled classic checks refuses capture'
+put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":true}}'
 put "$R/branches/main/protection" <<< '{"url":"https://api.github.com/repos/o/r/branches/main/protection","required_conversation_resolution":{"enabled":"unknown"}}'
 rc=0; run --head-only > "$work/bad-classic.json" 2> "$work/bad-classic.err" || rc=$?
 [[ $rc == 3 && ! -s $work/bad-classic.json ]]
