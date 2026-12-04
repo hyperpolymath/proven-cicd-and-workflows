@@ -178,11 +178,20 @@ rc=0; run > "$work/inaccessible.json" 2> "$work/inaccessible.err" || rc=$?
 [[ $rc == 3 && ! -s $work/inaccessible.json ]]
 grep -q 'cannot read repos/o/r/branches/main/protection' "$work/inaccessible.err"
 ok 'an unavailable active classic rule refuses capture'
-put "$R/branches/main/protection" <<< '{"required_status_checks":{"checks":[{"context":"classic-check","app_id":15368}]},"required_pull_request_reviews":{"required_approving_review_count":2},"required_conversation_resolution":{"enabled":true}}'
+put "$R/branches/main/protection" <<< '{"url":"https://api.github.com/repos/o/r/branches/main/protection","required_status_checks":{"checks":[{"context":"classic-check","app_id":15368}]},"required_pull_request_reviews":{"required_approving_review_count":2},"required_conversation_resolution":{"enabled":true}}'
 run > "$work/classic.json" 2> /dev/null
 jq -e '(.required|any(.context=="classic-check" and .sources==["classic"])) and
   .pull.required_approvals==2 and .pull.requires_thread_resolution==true' "$work/classic.json" >/dev/null
 ok 'active classic rules contribute status checks, approvals and conversation resolution'
+put "$R/branches/main/protection" <<< '{"url":"https://api.github.com/repos/o/r/branches/main/protection","enforce_admins":{"enabled":true}}'
+run --head-only > "$work/classic-admins.json" 2>/dev/null
+jq -e 'all(.required[].sources[]; . != "classic")' "$work/classic-admins.json" >/dev/null
+ok 'classic protection with no check or review sections preserves ruleset requirements'
+put "$R/branches/main/protection" <<< '{"url":"https://api.github.com/repos/o/r/branches/main/protection","required_conversation_resolution":{"enabled":"unknown"}}'
+rc=0; run --head-only > "$work/bad-classic.json" 2> "$work/bad-classic.err" || rc=$?
+[[ $rc == 3 && ! -s $work/bad-classic.json ]]
+grep -q 'classic branch protection response malformed' "$work/bad-classic.err"
+ok 'malformed classic settings refuse capture'
 put "$R/branches/main" <<< '{"protected":true,"protection":{"enabled":false}}'
 
 # Advisory receipts use the current head, never historical verdict evidence.

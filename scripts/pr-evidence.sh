@@ -119,9 +119,16 @@ if jq -e '.protection.enabled == false' "$API_BODY" >/dev/null; then
   echo null > "$WORK/classic.json"
 else
   get "repos/$repo/branches/$ebase/protection"
-  jq -e 'type == "object" and has("required_status_checks") and
-    has("required_pull_request_reviews") and has("required_conversation_resolution")' "$API_BODY" >/dev/null ||
-    die3 'classic branch protection response incomplete'
+  jq -e '
+    (.url | type == "string" and startswith("https://api.github.com/repos/") and endswith("/protection")) and
+    (.required_status_checks | . == null or
+      (type == "object" and ((.checks // []) | type == "array" and all(.[]; .context | type == "string")) and
+        ((.contexts // []) | type == "array" and all(.[]; type == "string")))) and
+    (.required_pull_request_reviews | . == null or
+      (type == "object" and ((.required_approving_review_count // 0) | type == "number" and . >= 0 and floor == .))) and
+    (.required_conversation_resolution | . == null or
+      (type == "object" and (.enabled | type == "boolean")))
+  ' "$API_BODY" >/dev/null || die3 'classic branch protection response malformed'
   cp "$API_BODY" "$WORK/classic.json"
 fi
 jq -n --slurpfile rules "$WORK/rules.json" --slurpfile classic "$WORK/classic.json" '
