@@ -158,9 +158,9 @@ collect_rust() {
   local tc=${PROVEN_COV_RUST_TOOLCHAIN:-stable} filter=${PROVEN_COV_RUST_PROVEN_FILTER:-prop_}
   local raw= proven= ver rc args=(--workspace --json)
   reasons=
-  command -v cargo >/dev/null && cargo llvm-cov --version >/dev/null 2>&1 || { row rust not_measured "" "" "cargo-llvm-cov is not installed"; return; }
-  local compiler; compiler=$(rustc --version 2>/dev/null) || compiler=unknown
-  ver=$(cargo llvm-cov --version | awk '{print $2}')
+  command -v cargo >/dev/null && (cd "$workspace" && cargo llvm-cov --version) >/dev/null 2>&1 || { row rust not_measured "" "" "cargo-llvm-cov is not installed"; return; }
+  local compiler; compiler=$(cd "$workspace" && rustc --version 2>/dev/null) || compiler=unknown
+  ver=$(cd "$workspace" && cargo llvm-cov --version | awk '{print $2}')
   [[ -f $workspace/Cargo.lock ]] && args+=(--locked)
   [[ $tc == nightly* ]] && args+=(--branch)
   rc=0; run_tests rust cargo llvm-cov "${args[@]}" --output-path "$cov/raw/llvm.json" || rc=$?
@@ -180,7 +180,7 @@ collect_elixir() {
   command -v mix >/dev/null || { row elixir not_measured "" "" "mix is not installed"; return; }
   [[ -f $conv ]] || { row elixir not_measured "" "" "converter scripts/coverdata-to-lcov.exs missing"; return; }
   [[ ! -L $workspace/cover ]] || { row elixir not_measured "" "" "indirect cover directory"; return; }
-  local compiler; compiler=$(mix --version 2>/dev/null | tail -n 1) || compiler=unknown
+  local compiler; compiler=$(cd "$workspace" && mix --version 2>/dev/null | tail -n 1) || compiler=unknown
   (cd "$workspace" && mix deps.get) >&2 || { row elixir not_measured "" "" "mix deps.get failed"; return; }
   ver=$(cd "$workspace" && MIX_ENV=test mix run --no-start "$conv" --tools-version 2>/dev/null | tail -n 1)
   [[ -n $ver ]] || ver=unknown
@@ -209,7 +209,7 @@ collect_js() {
   local raw= proven= rc run globs out
   reasons=
   command -v npx >/dev/null && command -v node >/dev/null || { row js not_measured "" "" "node or npx is not installed"; return; }
-  local compiler; compiler=$(node --version 2>/dev/null) || compiler=unknown
+  local compiler; compiler=$(cd "$workspace" && node --version 2>/dev/null) || compiler=unknown
   for run in raw proven; do
     if [[ $run == raw ]]; then globs=$raw_g; else globs=$proven_g; fi
     local tmp; tmp=$(mktemp -d); out=

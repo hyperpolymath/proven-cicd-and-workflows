@@ -250,6 +250,31 @@ AGDA
   else bad 'Agda negative library'; cat "$OUT"; fi
 else echo 'NOT RUN: real Agda library controls require agda --build-library'; fi
 
+# Use Isabelle's parser to select sessions. A comment before a declaration on
+# the same line is legal, and a comment-only ROOT declares no session.
+if command -v isabelle >/dev/null; then
+  FIX="$WORK/isabelle-session"; mkdir -p "$FIX"
+  printf '(* local session *) session "Estate-Control" = HOL +\n  theories Control\n' > "$FIX/ROOT"
+  cat > "$FIX/Control.thy" <<'ISABELLE'
+theory Control imports Main begin
+lemma witness: "True" by simp
+end
+ISABELLE
+  if PROOF_RUNNER_WORKDIR="$FIX" bash "$ROOT/actions/proof-runner-check/check.sh" > "$OUT" 2>&1 &&
+     grep -qx 'proof-runner-check status=passed' "$OUT"; then ok 'Isabelle built the declared session'
+  else bad 'Isabelle positive session'; cat "$OUT"; fi
+  sed -i 's/"True"/"False"/' "$FIX/Control.thy"
+  rc=0; PROOF_RUNNER_WORKDIR="$FIX" bash "$ROOT/actions/proof-runner-check/check.sh" > "$OUT" 2>&1 || rc=$?
+  if [[ $rc == 1 ]] && grep -q 'Control.thy' "$OUT" && grep -qx 'proof-runner-check status=failed' "$OUT"; then
+    ok 'Isabelle rejected the false witness'
+  else bad 'Isabelle negative session'; cat "$OUT"; fi
+  printf '(* no sessions *)\n' > "$FIX/ROOT"
+  rc=0; PROOF_RUNNER_WORKDIR="$FIX" bash "$ROOT/actions/proof-runner-check/check.sh" > "$OUT" 2>&1 || rc=$?
+  if [[ $rc == 1 ]] && grep -q 'found no sessions' "$OUT"; then
+    ok 'Isabelle refused an empty ROOT'
+  else bad 'Isabelle empty ROOT'; cat "$OUT"; fi
+else echo 'NOT RUN: real Isabelle session controls require isabelle'; fi
+
 # --- the fixed gates must not be back in the estate audit -----------------------
 # main-estate-audit installs none of these tools; a step there would be
 # red estate-wide (exit 2) or, before this fix, green for nothing.
