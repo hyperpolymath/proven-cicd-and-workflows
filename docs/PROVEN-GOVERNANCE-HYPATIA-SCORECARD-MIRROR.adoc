@@ -155,7 +155,8 @@ Variable `GITEA_HOST`.
   not by the canary here.
 * Scorecard publishes from a job that also runs shell steps (pin resolve,
   verify, reconcile). The action README says the results API may reject such
-  results. The owner chose to keep the upstream shape; the post-merge canary
+  results. The same README also forbids job-level `defaults:`, which that job
+  sets. The owner chose to keep the upstream shape; the post-merge canary
   shows whether publishing works.
 * The caller template runs on fork PRs too (owner decision). Where the
   repository gives forks read-only tokens, `Run Scorecard PR` cannot get

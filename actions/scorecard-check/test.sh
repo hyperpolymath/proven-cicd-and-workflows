@@ -189,6 +189,10 @@ select_run() { # select_run NAME WANT_RC WANT_FILE RC [raw] [reconciled] [stale]
   (cd "$WORK/sel/ws" && RC=$rc_in RECONCILED_FILE="$WORK/sel/tmp/scorecard/results.reconciled.sarif" \
     GITHUB_OUTPUT="$WORK/sel/out" bash --noprofile --norc -e -o pipefail -c "$(block scorecard "$step_select")") >/dev/null 2>&1 || rc=$?
   got=$(sed -n 's/^file=//p' "$WORK/sel/out"); got=${got#"$WORK/sel/tmp/scorecard/"}
+  # A rejected reconciled report must be gone from the artefact path.
+  if [[ $got == results.sarif && -e "$WORK/sel/tmp/scorecard/results.reconciled.sarif" ]]; then
+    bad "select: $name: rejected reconciled report left at the artefact path"; return
+  fi
   if [[ $rc == "$want_rc" && $got == "$want_file" ]]; then ok "select: $name"; else bad "select: $name: want $want_rc/'$want_file', got $rc/'$got'"; fi
 }
 select_run 'exit 0 with a fresh report takes it' 0 results.reconciled.sarif 0 raw reconciled
@@ -197,6 +201,19 @@ select_run 'exit 2 never takes a report it left behind' 0 results.sarif 2 raw re
 select_run 'no reconcile run takes the raw report' 0 results.sarif '' raw
 select_run "a reconciled file shipped in the subject is ignored" 0 results.sarif '' raw '' stale
 select_run 'no scan result is a failure, not an empty upload' 1 '' 0 '' reconciled
+
+# select gate: only a scan that succeeded in THIS run may feed the upload.
+gate() { yq -r ".jobs.\"$1\".steps[] | select(.id == \"select-sarif\") | .if" "$wf"; }
+want_np="!cancelled() && steps.scan.outcome == 'success'"
+want_pr="!cancelled() && steps.scan.outcome == 'success' && steps.measure.outcome == 'success'"
+[[ "$(gate scorecard)" == "$want_np" ]] && ok 'select: non-PR waits for a successful scan' || bad "select: non-PR gate is '$(gate scorecard)'"
+[[ "$(gate pull-request)" == "$want_pr" ]] && ok 'select: PR waits for a successful scan and merge' || bad "select: PR gate is '$(gate pull-request)'"
+for j in scorecard pull-request; do
+  n=$(yq -r ".jobs.\"$j\".steps[] | select(.id == \"scan\") | .uses" "$wf" | grep -c '^ossf/scorecard-action@' || true)
+  [[ $n -eq 1 ]] && ok "select: $j has one scan step with id scan" || bad "select: $j has $n scan steps with id scan"
+done
+[[ $(yq -r '.jobs."pull-request".steps[] | select(.id == "measure") | .name' "$wf") == 'Measure repo-level checks at HEAD' ]] \
+  && ok 'select: PR merge step has id measure' || bad 'select: PR merge step lacks id measure'
 
 echo
 echo "$PASS passed, $FAIL failed"

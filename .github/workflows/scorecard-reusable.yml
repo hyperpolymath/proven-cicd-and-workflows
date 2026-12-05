@@ -104,6 +104,7 @@ jobs:
           printf 'repository=%s\nsha=%s\n' "${refs%@*}" "${refs##*@}" >> "$GITHUB_OUTPUT"
           echo "Suite source pinned at $refs by $path"
       - name: Run Scorecard Analysis
+        id: scan
         uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
         with:
           results_file: results.sarif
@@ -165,7 +166,9 @@ jobs:
       # and the last step still fails the job.
       - name: Select SARIF to upload
         id: select-sarif
-        if: "!cancelled()"
+        # Only a report this run wrote: a failed or skipped scan must not let a
+        # results.sarif shipped in the checkout pass as this run's report.
+        if: "!cancelled() && steps.scan.outcome == 'success'"
         env:
           RC: ${{ steps.reconcile.outputs.rc }}
           RECONCILED_FILE: ${{ runner.temp }}/scorecard/results.reconciled.sarif
@@ -176,6 +179,9 @@ jobs:
             printf 'file=%s\nreconciled=true\n' "$RECONCILED_FILE" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Scorecard reconciliation produced no SARIF::Uploading raw results.sarif. Native action pins appear UNRECONCILED in this upload."
+          # A rejected report (exit 2 or none) must not ride along in the
+          # artefact either; keep it aside under a name the upload omits.
+          if [[ -e "$RECONCILED_FILE" ]]; then mv -f -- "$RECONCILED_FILE" "$RECONCILED_FILE.rejected"; fi
             printf 'file=results.sarif\nreconciled=false\n' >> "$GITHUB_OUTPUT"
           fi
       - name: Upload SARIF to code scanning
@@ -278,6 +284,7 @@ jobs:
       # OpenSSF labels pull_request support experimental. A failed scan or
       # upload must fail the workflow, not become a clean gate.
       - name: Analyze pull request
+        id: scan
         uses: ossf/scorecard-action@fa7117db83c52d787ae5a89f350999701505d78e # v2.5.0
         with:
           results_file: results.sarif
@@ -300,6 +307,7 @@ jobs:
           chmod +x scorecard
           ./scorecard version
       - name: Measure repo-level checks at HEAD
+        id: measure
         env:
           ENABLE_SARIF: "1"
           GITHUB_AUTH_TOKEN: ${{ github.token }}
@@ -376,7 +384,9 @@ jobs:
       # and the last step still fails the job.
       - name: Select SARIF to upload
         id: select-sarif
-        if: "!cancelled()"
+        # Only a report this run wrote: a failed or skipped scan must not let a
+        # results.sarif shipped in the checkout pass as this run's report.
+        if: "!cancelled() && steps.scan.outcome == 'success' && steps.measure.outcome == 'success'"
         env:
           RC: ${{ steps.reconcile.outputs.rc }}
           RECONCILED_FILE: ${{ runner.temp }}/scorecard/results.reconciled.sarif
@@ -387,6 +397,9 @@ jobs:
             printf 'file=%s\nreconciled=true\n' "$RECONCILED_FILE" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Scorecard reconciliation produced no SARIF::Uploading raw results.sarif. Native action pins appear UNRECONCILED in this upload."
+          # A rejected report (exit 2 or none) must not ride along in the
+          # artefact either; keep it aside under a name the upload omits.
+          if [[ -e "$RECONCILED_FILE" ]]; then mv -f -- "$RECONCILED_FILE" "$RECONCILED_FILE.rejected"; fi
             printf 'file=results.sarif\nreconciled=false\n' >> "$GITHUB_OUTPUT"
           fi
       - name: Upload SARIF to code scanning
