@@ -38,7 +38,11 @@ template (suite `1fd5e63`). We copy that pattern. We do not widen policy.
 . *Self-pin, not `job.workflow_sha`.* Like the secret scanner, the first step
   reads the caller's own `uses:` line (via `GITHUB_WORKFLOW_REF`), accepts only
   `hyperpolymath/proven-cicd-and-workflows/...@<40-hex>`, and checks out this
-  repo at exactly that SHA, outside the subject.
+  repo at exactly that SHA, outside the subject. It reads the caller file
+  through the contents API at `github.workflow_sha`, the commit that started
+  the run (the merge commit on a PR), not from the subject or PR head. A base
+  branch that moved the pin after the PR forked therefore gets the pin GitHub
+  actually resolved. `tests/suite-source-compatibility.sh` tests that case.
 . *Verdicts.* Exit 0 pass, 1 real finding, 2 nothing trustworthy was checked.
   No `continue-on-error`.
 . *Locks.* Callee: the reusables are not keyed in this repo's `actions.lock`
@@ -149,3 +153,13 @@ Variable `GITEA_HOST`.
 * Whether verisimdb-data's allowlist admits `ossf/scorecard-action` and
   `erlef/setup-beam` is checked by the target gate before each repin,
   not by the canary here.
+* Scorecard publishes from a job that also runs shell steps (pin resolve,
+  verify, reconcile). The action README says the results API may reject such
+  results. The owner chose to keep the upstream shape; the post-merge canary
+  shows whether publishing works.
+* The caller template runs on fork PRs too (owner decision). Where the
+  repository gives forks read-only tokens, `Run Scorecard PR` cannot get
+  `security-events: write` and fails at startup.
+* The vendored reconciler has two open review findings (SHA-pinned reusable
+  calls, mutable job-level refs). They are fixed upstream in the standards
+  repo and re-copied, not patched here, so provenance stays exact.

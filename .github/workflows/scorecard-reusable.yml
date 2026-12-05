@@ -59,6 +59,7 @@ jobs:
         id: suite
         env:
           SUITE_WORKFLOW: scorecard-reusable.yml
+          GH_TOKEN: ${{ github.token }}
         # Inside a reusable the `github` context is the CALLER's, so
         # GITHUB_WORKFLOW_REF names the caller's workflow file, which holds the
         # `uses:` line GitHub resolved to reach this file. That one SHA pins
@@ -69,9 +70,18 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/"* ]] || exit 2
           path="${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY"/}"; path="${path%@*}"
           case "$path" in .github/workflows/*.yml|.github/workflows/*.yaml) ;; *) exit 2 ;; esac
-          [[ "${path#.github/workflows/}" != */* && -f "$path" && ! -L "$path" ]] \
-            || { echo '::error::caller workflow is absent or is not a direct workflow file; source pin NOT VERIFIED'; exit 2; }
-          candidates=$(yq -r '.jobs[] | select(has("uses")) | .uses' "$path") \
+          [[ "${path#.github/workflows/}" != */* && "${GITHUB_WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo '::error::caller is not a direct workflow file at a full commit; source pin NOT VERIFIED'; exit 2; }
+          # Read the caller at the commit that started this run (the merge
+          # commit on pull_request), never the checked-out tree: that is the
+          # file whose uses: line GitHub resolved. A symlink comes back under
+          # its target's path, so the path check refuses it.
+          caller="$RUNNER_TEMP/suite-caller.yml"
+          gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_WORKFLOW_SHA" \
+            | jq -er --arg path "$path" 'select(.type == "file" and .path == $path and .encoding == "base64") | .content' \
+            | base64 -d > "$caller" && [[ -s "$caller" ]] \
+            || { echo "::error::caller workflow is absent or is not a direct workflow file at $GITHUB_WORKFLOW_SHA; source pin NOT VERIFIED"; exit 2; }
+          candidates=$(yq -r '.jobs[] | select(has("uses")) | .uses' "$caller") \
             || { echo '::error::caller workflow cannot be parsed; source pin NOT VERIFIED'; exit 2; }
           refs=''
           while IFS= read -r ref; do
@@ -221,6 +231,7 @@ jobs:
         id: suite
         env:
           SUITE_WORKFLOW: scorecard-reusable.yml
+          GH_TOKEN: ${{ github.token }}
         # Inside a reusable the `github` context is the CALLER's, so
         # GITHUB_WORKFLOW_REF names the caller's workflow file, which holds the
         # `uses:` line GitHub resolved to reach this file. That one SHA pins
@@ -231,9 +242,18 @@ jobs:
           [[ "$GITHUB_WORKFLOW_REF" == "$GITHUB_REPOSITORY/"* ]] || exit 2
           path="${GITHUB_WORKFLOW_REF#"$GITHUB_REPOSITORY"/}"; path="${path%@*}"
           case "$path" in .github/workflows/*.yml|.github/workflows/*.yaml) ;; *) exit 2 ;; esac
-          [[ "${path#.github/workflows/}" != */* && -f "$path" && ! -L "$path" ]] \
-            || { echo '::error::caller workflow is absent or is not a direct workflow file; source pin NOT VERIFIED'; exit 2; }
-          candidates=$(yq -r '.jobs[] | select(has("uses")) | .uses' "$path") \
+          [[ "${path#.github/workflows/}" != */* && "${GITHUB_WORKFLOW_SHA:-}" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo '::error::caller is not a direct workflow file at a full commit; source pin NOT VERIFIED'; exit 2; }
+          # Read the caller at the commit that started this run (the merge
+          # commit on pull_request), never the checked-out tree: that is the
+          # file whose uses: line GitHub resolved. A symlink comes back under
+          # its target's path, so the path check refuses it.
+          caller="$RUNNER_TEMP/suite-caller.yml"
+          gh api "repos/$GITHUB_REPOSITORY/contents/$path?ref=$GITHUB_WORKFLOW_SHA" \
+            | jq -er --arg path "$path" 'select(.type == "file" and .path == $path and .encoding == "base64") | .content' \
+            | base64 -d > "$caller" && [[ -s "$caller" ]] \
+            || { echo "::error::caller workflow is absent or is not a direct workflow file at $GITHUB_WORKFLOW_SHA; source pin NOT VERIFIED"; exit 2; }
+          candidates=$(yq -r '.jobs[] | select(has("uses")) | .uses' "$caller") \
             || { echo '::error::caller workflow cannot be parsed; source pin NOT VERIFIED'; exit 2; }
           refs=''
           while IFS= read -r ref; do

@@ -14,6 +14,10 @@
 name: OSSF Scorecard
 
 on:
+  # pull_request starts `Run Scorecard PR`; it never publishes. Fork PRs are
+  # included by owner decision: where the repository hands forks read-only
+  # tokens, that run cannot get security-events: write and fails at startup.
+  pull_request:
   push:
     branches: [main]
   schedule:
