@@ -7,7 +7,7 @@ command -v yq >/dev/null || { echo 'mikefarah yq v4 is required' >&2; exit 2; }
 command -v jq >/dev/null || { echo 'jq is required' >&2; exit 2; }
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-mkdir -p "$tmp/subject/.github/workflows" "$tmp/.github/workflows"
+mkdir -p "$tmp/at-sha/.github/workflows" "$tmp/.github/workflows" "$tmp/mocks" "$tmp/runner"
 sha=0123456789abcdef0123456789abcdef01234567
 other_sha=ffffffffffffffffffffffffffffffffffffffff
 legacy=hyperpolymath/cicd-suite
@@ -15,22 +15,43 @@ canonical=hyperpolymath/proven-cicd
 renamed=hyperpolymath/proven-cicd-and-workflows
 caller=hyperpolymath/source-control
 caller_file=.github/workflows/caller.yml
+workflow_sha=89abcdef0123456789abcdef0123456789abcdef
+# Reusables that read the caller at the run's commit (github.workflow_sha)
+# through the contents API instead of from a checked-out tree.
+fetchers=' scorecard-reusable.yml secret-scanner-reusable.yml '
+
+# Contents API stand-in: serves $tmp/at-sha, the caller as it stood at the
+# commit that started the run. MOCK_SYMLINK answers as GitHub does for a
+# symlink to a file: the target's object, under the target's path.
+cat > "$tmp/mocks/gh" <<'MOCK'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# -eq 2 && "$1" == api && "$2" == "repos/$MOCK_REPO/contents/$MOCK_FILE?ref=$MOCK_SHA" ]] || { echo "unexpected gh $*" >&2; exit 99; }
+f="$MOCK_ROOT/$MOCK_FILE"
+[[ -f "$f" ]] || { echo '{"message":"Not Found"}'; exit 1; }
+path=$MOCK_FILE
+[[ -z "${MOCK_SYMLINK:-}" ]] || path=.github/workflows/target.yml
+jq -n --arg path "$path" --arg c "$(base64 < "$f")" '{type:"file",path:$path,encoding:"base64",content:$c}'
+MOCK
+chmod +x "$tmp/mocks/gh"
 
 stage_ref() {
     printf 'name: Subject\njobs:\n  scan:\n    uses: %s\n' "$1" > "$tmp/$caller_file"
-    cp "$tmp/$caller_file" "$tmp/subject/$caller_file"
+    cp "$tmp/$caller_file" "$tmp/at-sha/$caller_file"
 }
 stage_text() {
     printf '%s\n' "$1" > "$tmp/$caller_file"
-    cp "$tmp/$caller_file" "$tmp/subject/$caller_file"
+    cp "$tmp/$caller_file" "$tmp/at-sha/$caller_file"
 }
 run_case() {
-    local want=$1 label=$2 expected_repository=${3:-} rc=0
+    local want=$1 label=$2 expected_repository=${3:-} run_sha=${RUN_SHA-$workflow_sha} rc=0
     : > "$tmp/outputs"
     (
         cd "$tmp"
         GITHUB_REPOSITORY=$caller GITHUB_WORKFLOW_REF="$caller/$caller_file@refs/pull/42/merge" \
         CALLER_REPO=$caller CALLER_REF="$caller/$caller_file@refs/pull/42/merge" \
+        GITHUB_WORKFLOW_SHA=$run_sha CALLER_SHA=$run_sha RUNNER_TEMP="$tmp/runner" GH_TOKEN=unused \
+        PATH="$tmp/mocks:$PATH" MOCK_ROOT="$tmp/at-sha" MOCK_REPO=$caller MOCK_FILE=$caller_file MOCK_SHA=$run_sha \
         GITHUB_OUTPUT="$tmp/outputs" SUITE_WORKFLOW=$workflow bash "$tmp/resolve.sh"
     ) > "$tmp/log" 2>&1 || rc=$?
     [[ "$rc" == "$want" ]] || { cat "$tmp/log"; echo "FAIL $workflow/$job $label: wanted $want, got $rc"; exit 1; }
@@ -44,7 +65,7 @@ run_case() {
 }
 
 resolved=0
-for workflow in rust-ci.yml creusot-gate.yml spark-gate.yml kanren-gate.yml agda-gate.yml rocq-gate.yml lean-axioms-gate.yml tla-gate.yml secret-scanner-reusable.yml; do
+for workflow in rust-ci.yml creusot-gate.yml spark-gate.yml kanren-gate.yml agda-gate.yml rocq-gate.yml lean-axioms-gate.yml tla-gate.yml secret-scanner-reusable.yml scorecard-reusable.yml; do
     yq -o=json '.' "$root/.github/workflows/$workflow" > "$tmp/workflow.json"
     mapfile -t jobs < <(jq -r '.jobs | to_entries[] | select(any(.value.steps[]?; .id == "suite")) | .key' "$tmp/workflow.json")
     [[ "${#jobs[@]}" -gt 0 ]] || { echo "$workflow has no checked resolver"; exit 1; }
@@ -85,8 +106,27 @@ jobs:
         run_case 2 'comment is not a workflow call'
         stage_text 'jobs: [unclosed'
         run_case 2 'invalid YAML refused'
-        rm "$tmp/$caller_file" "$tmp/subject/$caller_file"
+        rm "$tmp/$caller_file" "$tmp/at-sha/$caller_file"
         run_case 2 'absent caller refused'
+
+        if [[ "$fetchers" == *" $workflow "* ]]; then
+            grep -Fq 'contents/' "$tmp/resolve.sh" || { echo "$workflow/$job does not read the caller at the run's commit"; exit 1; }
+            # Diverged PR: the base moved the pin after the branch forked. The
+            # run's commit holds the new pin; the checked-out tree the old one.
+            ref="$canonical/.github/workflows/$workflow@$sha"
+            stage_ref "$ref"
+            stale="$canonical/.github/workflows/$workflow@$other_sha"
+            printf 'jobs:\n  scan:\n    uses: %s\n' "$stale" > "$tmp/$caller_file"
+            mkdir -p "$tmp/subject/.github/workflows"
+            cp "$tmp/$caller_file" "$tmp/subject/$caller_file"
+            run_case 0 'pin at the run commit wins over a diverged checkout' "$canonical"
+            rm "$tmp/at-sha/$caller_file"
+            run_case 2 'caller only in the checkout, not at the run commit, refused'
+            stage_ref "$ref"
+            MOCK_SYMLINK=1 run_case 2 'symlinked caller refused'
+            RUN_SHA=main run_case 2 'run commit that is not a full SHA refused'
+            RUN_SHA='' run_case 2 'missing run commit refused'
+        fi
 
         if [[ "$workflow" != secret-scanner-reusable.yml ]]; then
             stage_text "jobs:
@@ -135,7 +175,7 @@ jobs:
         echo "ok: $workflow/$job accepts both names and refuses untrusted source selections"
     done
 done
-[[ "$resolved" -eq 20 ]] || { echo "Expected all 20 bootstrap sites, got $resolved"; exit 1; }
+[[ "$resolved" -eq 22 ]] || { echo "Expected all 22 bootstrap sites, got $resolved"; exit 1; }
 
 # SHA checking remains mandatory after the selected repository is checked out.
 checkout="$tmp/checkout"
