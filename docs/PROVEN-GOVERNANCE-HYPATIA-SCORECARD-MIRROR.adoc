@@ -117,6 +117,11 @@ Variable `GITEA_HOST`.
   `workflow-lock-scope`, `composite-shell-contract`.
 . Self-test workflow on PR paths, as the secret scanner does.
 . Live: after merge, a caller canary here pinned to the published main SHA.
+  This canary runs under this repo's Actions policy, not the target's.
+. Target gate, before any repin: read verisimdb-data's own Actions allowlist
+  and confirm it admits every action the reusable uses (for Scorecard,
+  `ossf/scorecard-action`; for Hypatia, `erlef/setup-beam`). If it does not,
+  stop and ask the owner; never widen policy from here.
   Then repin verisimdb-data#168 for that one workflow. Mirror's live canary
   pushes to real forges, so it runs only on a scratch repo with the owner's go.
 
@@ -141,5 +146,6 @@ Variable `GITEA_HOST`.
   context names are taken from the workflow files, not checked against rules.
 * Vendoring copies policy. The provenance test catches drift, not new rules
   upstream; a refresh script re-copies from a named standards commit.
-* Whether the caller allowlist admits `ossf/scorecard-action` and
-  `erlef/setup-beam` must be confirmed on the first canary.
+* Whether verisimdb-data's allowlist admits `ossf/scorecard-action` and
+  `erlef/setup-beam` is checked by the target gate before each repin,
+  not by the canary here.

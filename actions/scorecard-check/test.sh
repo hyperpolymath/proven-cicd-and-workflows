@@ -140,6 +140,64 @@ bad_pins=$(grep -Ev '@[0-9a-f]{40}$' <<< "$pins" || true)
 [[ $(yq -r '.jobs.scorecard.name + "|" + .jobs."pull-request".name' "$wf") == 'Run Scorecard|Run Scorecard PR' ]] \
   && ok 'context names unchanged' || bad 'context names changed'
 
+echo "suite checkout (the reusable's own blocks, run offline)"
+# block JOB STEP: the run: text of that step, or exit 2 when it is missing.
+block() { yq -er ".jobs.\"$1\".steps[] | select(.name == \"$2\") | .run" "$wf"; }
+step_verify='Refuse helpers from an unverified suite commit'
+step_select='Select SARIF to upload'
+for s in "$step_verify" "$step_select"; do
+  [[ "$(block scorecard "$s")" == "$(block pull-request "$s")" ]] && [[ -n "$(block scorecard "$s")" ]] \
+    && ok "both jobs run the same '$s' block" || bad "jobs differ or lack '$s'"
+done
+sparse=$(yq -r '.jobs[].steps[] | select(.with.path == ".cicd-suite") | .with."sparse-checkout"' "$wf" | sed '/^$/d' | sort -u)
+[[ "$sparse" == 'actions/scorecard-check' ]] && ok 'sparse checkout fetches only actions/scorecard-check' \
+  || bad "sparse checkout is: $sparse"
+yq -r '.jobs[].steps[] | .run // ""' "$wf" | grep -q 'verify-suite-checkout' && bad 'reusable still calls verify-suite-checkout.sh (needs files it omits)' \
+  || ok 'no shared verifier that demands the language-gate scripts'
+
+# A suite fixture shaped like the sparse checkout: only actions/scorecard-check.
+suite_fixture() {
+  rm -rf "$WORK/ws"; mkdir -p "$WORK/ws/.cicd-suite/actions/scorecard-check"
+  cp "$here/reconcile-scorecard-actions-lock.rb" "$WORK/ws/.cicd-suite/actions/scorecard-check/"
+  git -C "$WORK/ws/.cicd-suite" init -q
+  git -C "$WORK/ws/.cicd-suite" -c user.name=t -c user.email=t@t -c commit.gpgsign=false add -A
+  git -C "$WORK/ws/.cicd-suite" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qm fixture
+  git -C "$WORK/ws/.cicd-suite" rev-parse HEAD
+}
+verify_run() { # verify_run WANT NAME EXPECTED
+  local rc=0
+  (cd "$WORK/ws" && EXPECTED=$3 bash --noprofile --norc -e -o pipefail -c "$(block scorecard "$step_verify")") >"$WORK/out" 2>&1 || rc=$?
+  if [[ $rc == "$1" ]]; then ok "verify: $2 (exit $rc)"; else bad "verify: $2: want $1, got $rc"; cat "$WORK/out"; fi
+}
+head_sha=$(suite_fixture)
+verify_run 0 'the sparse layout at the pinned commit passes' "$head_sha"
+verify_run 2 'another commit is refused' "$SHA"
+verify_run 2 'a short pin is refused' "${head_sha:0:12}"
+verify_run 2 'an empty pin is refused' ''
+rm "$WORK/ws/.cicd-suite/actions/scorecard-check/reconcile-scorecard-actions-lock.rb"
+git -C "$WORK/ws/.cicd-suite" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -qam drop
+verify_run 2 'a commit without the reconciler is refused (mutant)' "$(git -C "$WORK/ws/.cicd-suite" rev-parse HEAD)"
+
+echo "SARIF selection (the reusable's own block, run offline)"
+select_run() { # select_run NAME WANT_RC WANT_FILE RC [raw] [reconciled] [stale]
+  local name=$1 want_rc=$2 want_file=$3 rc_in=$4 rc=0 got
+  rm -rf "$WORK/sel" && mkdir -p "$WORK/sel/ws" "$WORK/sel/tmp/scorecard"
+  [[ ${5:-} == raw ]] && echo '{"runs":[]}' > "$WORK/sel/ws/results.sarif"
+  [[ ${6:-} == reconciled ]] && echo '{"runs":[]}' > "$WORK/sel/tmp/scorecard/results.reconciled.sarif"
+  [[ ${7:-} == stale ]] && echo '{"stale":true}' > "$WORK/sel/ws/results.reconciled.sarif"
+  : > "$WORK/sel/out"
+  (cd "$WORK/sel/ws" && RC=$rc_in RECONCILED_FILE="$WORK/sel/tmp/scorecard/results.reconciled.sarif" \
+    GITHUB_OUTPUT="$WORK/sel/out" bash --noprofile --norc -e -o pipefail -c "$(block scorecard "$step_select")") >/dev/null 2>&1 || rc=$?
+  got=$(sed -n 's/^file=//p' "$WORK/sel/out"); got=${got#"$WORK/sel/tmp/scorecard/"}
+  if [[ $rc == "$want_rc" && $got == "$want_file" ]]; then ok "select: $name"; else bad "select: $name: want $want_rc/'$want_file', got $rc/'$got'"; fi
+}
+select_run 'exit 0 with a fresh report takes it' 0 results.reconciled.sarif 0 raw reconciled
+select_run 'exit 3 with a fresh report takes it' 0 results.reconciled.sarif 3 raw reconciled
+select_run 'exit 2 never takes a report it left behind' 0 results.sarif 2 raw reconciled
+select_run 'no reconcile run takes the raw report' 0 results.sarif '' raw
+select_run "a reconciled file shipped in the subject is ignored" 0 results.sarif '' raw '' stale
+select_run 'no scan result is a failure, not an empty upload' 1 '' 0 '' reconciled
+
 echo
 echo "$PASS passed, $FAIL failed"
 [[ $FAIL -eq 0 ]]

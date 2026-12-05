@@ -109,13 +109,26 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             actions/scorecard-check
-            scripts/verify-suite-checkout.sh
           sparse-checkout-cone-mode: false
+      # Inline, as the secret scanner does: the shared verify-suite-checkout.sh
+      # demands the language-gate scripts, which this sparse checkout omits.
+      # tests in actions/scorecard-check/test.sh run this exact block.
       - name: Refuse helpers from an unverified suite commit
+        id: verify
         env:
           EXPECTED: ${{ steps.suite.outputs.sha }}
-          EXPECTED_REPOSITORY: ${{ steps.suite.outputs.repository }}
-        run: bash .cicd-suite/scripts/verify-suite-checkout.sh
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::suite pin '${EXPECTED:-<empty>}' is not a 40-hex commit. NO CHECK WAS PERFORMED."; exit 2; }
+          actual=$(git -C .cicd-suite rev-parse HEAD) \
+            || { echo '::error::.cicd-suite is not a git checkout. NO CHECK WAS PERFORMED.'; exit 2; }
+          [[ "$actual" == "$EXPECTED" ]] \
+            || { echo "::error::suite checkout is $actual, not $EXPECTED. NO CHECK WAS PERFORMED."; exit 2; }
+          helper=.cicd-suite/actions/scorecard-check/reconcile-scorecard-actions-lock.rb
+          [[ -f "$helper" && ! -L "$helper" ]] \
+            || { echo "::error::$helper is missing at $EXPECTED. NO CHECK WAS PERFORMED."; exit 2; }
+          echo "Scorecard helpers pinned at $EXPECTED"
       - name: Reconcile native action pins
         id: reconcile
         # Fail open on the ARTEFACT, never on the outcome: the upload below is
@@ -124,38 +137,52 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/scorecard
         run: |
           set -euo pipefail
+          # Runner-owned and emptied first, so a file the subject ships can
+          # never be taken for this run's output.
+          rm -rf "$OUT" && mkdir -p "$OUT"
           gh extension install github/gh-actions-lock --pin v0.2.0
           # 3: reconciled SARIF written, some workflows failed lock
-          # verification and keep their findings. 2: nothing written.
+          # verification and keep their findings. 2: not trustworthy.
           rc=0
           ruby .cicd-suite/actions/scorecard-check/reconcile-scorecard-actions-lock.rb \
-            results.sarif results.reconciled.sarif actions-lock-audit.json "$GITHUB_WORKSPACE" || rc=$?
+            results.sarif "$OUT/results.reconciled.sarif" "$OUT/actions-lock-audit.json" "$GITHUB_WORKSPACE" || rc=$?
           printf 'rc=%s\n' "$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
+      # Runs even when helper setup failed: a completed scan is never lost,
+      # and the last step still fails the job.
       - name: Select SARIF to upload
         id: select-sarif
+        if: "!cancelled()"
+        env:
+          RC: ${{ steps.reconcile.outputs.rc }}
+          RECONCILED_FILE: ${{ runner.temp }}/scorecard/results.reconciled.sarif
         run: |
           set -euo pipefail
-          if [ -s results.reconciled.sarif ]; then
-            printf 'file=results.reconciled.sarif\nreconciled=true\n' >> "$GITHUB_OUTPUT"
+          [ -s results.sarif ] || { echo '::error::Scorecard wrote no results.sarif; nothing to upload.'; exit 1; }
+          if [[ ( "$RC" == 0 || "$RC" == 3 ) && -s "$RECONCILED_FILE" ]]; then
+            printf 'file=%s\nreconciled=true\n' "$RECONCILED_FILE" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Scorecard reconciliation produced no SARIF::Uploading raw results.sarif. Native action pins appear UNRECONCILED in this upload."
             printf 'file=results.sarif\nreconciled=false\n' >> "$GITHUB_OUTPUT"
           fi
       - name: Upload SARIF to code scanning
+        id: upload
+        if: "!cancelled() && steps.select-sarif.outcome == 'success'"
         uses: github/codeql-action/upload-sarif@b96794f015dfd88f77b49b1c93e0fa7110f94c63 # v4.38.0
         with:
           sarif_file: ${{ steps.select-sarif.outputs.file }}
       - name: Upload results artifact
+        if: "!cancelled() && steps.select-sarif.outcome == 'success'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scorecard-results
           path: |
             results.sarif
-            results.reconciled.sarif
-            actions-lock-audit.json
+            ${{ runner.temp }}/scorecard/results.reconciled.sarif
+            ${{ runner.temp }}/scorecard/actions-lock-audit.json
           retention-days: 90
       - name: Fail if reconciliation did not succeed
         if: "!cancelled() && (steps.reconcile.outcome != 'success' || steps.select-sarif.outputs.reconciled != 'true')"
@@ -163,11 +190,13 @@ jobs:
           OUTCOME: ${{ steps.reconcile.outcome }}
           RC: ${{ steps.reconcile.outputs.rc }}
           RECONCILED: ${{ steps.select-sarif.outputs.reconciled }}
+          VERIFY: ${{ steps.verify.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
         run: |
           if [ "$RC" = 3 ] && [ "$RECONCILED" = true ]; then
-            echo "::error title=Scorecard reconciliation incomplete::Reconciled SARIF was uploaded. Workflows that failed native action-lock verification keep their findings; the reconcile step names each one."
+            echo "::error title=Scorecard reconciliation incomplete::Reconciled SARIF upload: '$UPLOAD'. Workflows that failed native action-lock verification keep their findings; the reconcile step names each one."
           else
-            echo "::error title=Scorecard reconciliation failed::Reconcile outcome '$OUTCOME' (exit '$RC'). Raw SARIF was uploaded so results are not lost; this run fails by design."
+            echo "::error title=Scorecard reconciliation failed::Helper verify '$VERIFY', reconcile '$OUTCOME' (exit '${RC:-none}'). Raw SARIF upload: '$UPLOAD'. This run fails by design."
           fi
           exit 1
 
@@ -281,13 +310,26 @@ jobs:
           persist-credentials: false
           sparse-checkout: |
             actions/scorecard-check
-            scripts/verify-suite-checkout.sh
           sparse-checkout-cone-mode: false
+      # Inline, as the secret scanner does: the shared verify-suite-checkout.sh
+      # demands the language-gate scripts, which this sparse checkout omits.
+      # tests in actions/scorecard-check/test.sh run this exact block.
       - name: Refuse helpers from an unverified suite commit
+        id: verify
         env:
           EXPECTED: ${{ steps.suite.outputs.sha }}
-          EXPECTED_REPOSITORY: ${{ steps.suite.outputs.repository }}
-        run: bash .cicd-suite/scripts/verify-suite-checkout.sh
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ ]] \
+            || { echo "::error::suite pin '${EXPECTED:-<empty>}' is not a 40-hex commit. NO CHECK WAS PERFORMED."; exit 2; }
+          actual=$(git -C .cicd-suite rev-parse HEAD) \
+            || { echo '::error::.cicd-suite is not a git checkout. NO CHECK WAS PERFORMED.'; exit 2; }
+          [[ "$actual" == "$EXPECTED" ]] \
+            || { echo "::error::suite checkout is $actual, not $EXPECTED. NO CHECK WAS PERFORMED."; exit 2; }
+          helper=.cicd-suite/actions/scorecard-check/reconcile-scorecard-actions-lock.rb
+          [[ -f "$helper" && ! -L "$helper" ]] \
+            || { echo "::error::$helper is missing at $EXPECTED. NO CHECK WAS PERFORMED."; exit 2; }
+          echo "Scorecard helpers pinned at $EXPECTED"
       - name: Reconcile native action pins
         id: reconcile
         # Fail open on the ARTEFACT, never on the outcome: the upload below is
@@ -296,38 +338,52 @@ jobs:
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
+          OUT: ${{ runner.temp }}/scorecard
         run: |
           set -euo pipefail
+          # Runner-owned and emptied first, so a file the subject ships can
+          # never be taken for this run's output.
+          rm -rf "$OUT" && mkdir -p "$OUT"
           gh extension install github/gh-actions-lock --pin v0.2.0
           # 3: reconciled SARIF written, some workflows failed lock
-          # verification and keep their findings. 2: nothing written.
+          # verification and keep their findings. 2: not trustworthy.
           rc=0
           ruby .cicd-suite/actions/scorecard-check/reconcile-scorecard-actions-lock.rb \
-            results.sarif results.reconciled.sarif actions-lock-audit.json "$GITHUB_WORKSPACE" || rc=$?
+            results.sarif "$OUT/results.reconciled.sarif" "$OUT/actions-lock-audit.json" "$GITHUB_WORKSPACE" || rc=$?
           printf 'rc=%s\n' "$rc" >> "$GITHUB_OUTPUT"
           exit "$rc"
+      # Runs even when helper setup failed: a completed scan is never lost,
+      # and the last step still fails the job.
       - name: Select SARIF to upload
         id: select-sarif
+        if: "!cancelled()"
+        env:
+          RC: ${{ steps.reconcile.outputs.rc }}
+          RECONCILED_FILE: ${{ runner.temp }}/scorecard/results.reconciled.sarif
         run: |
           set -euo pipefail
-          if [ -s results.reconciled.sarif ]; then
-            printf 'file=results.reconciled.sarif\nreconciled=true\n' >> "$GITHUB_OUTPUT"
+          [ -s results.sarif ] || { echo '::error::Scorecard wrote no results.sarif; nothing to upload.'; exit 1; }
+          if [[ ( "$RC" == 0 || "$RC" == 3 ) && -s "$RECONCILED_FILE" ]]; then
+            printf 'file=%s\nreconciled=true\n' "$RECONCILED_FILE" >> "$GITHUB_OUTPUT"
           else
             echo "::warning title=Scorecard reconciliation produced no SARIF::Uploading raw results.sarif. Native action pins appear UNRECONCILED in this upload."
             printf 'file=results.sarif\nreconciled=false\n' >> "$GITHUB_OUTPUT"
           fi
       - name: Upload SARIF to code scanning
+        id: upload
+        if: "!cancelled() && steps.select-sarif.outcome == 'success'"
         uses: github/codeql-action/upload-sarif@b96794f015dfd88f77b49b1c93e0fa7110f94c63 # v4.38.0
         with:
           sarif_file: ${{ steps.select-sarif.outputs.file }}
       - name: Retain scan evidence
+        if: "!cancelled() && steps.select-sarif.outcome == 'success'"
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: scorecard-pr-results
           path: |
             results.sarif
-            results.reconciled.sarif
-            actions-lock-audit.json
+            ${{ runner.temp }}/scorecard/results.reconciled.sarif
+            ${{ runner.temp }}/scorecard/actions-lock-audit.json
           if-no-files-found: error
           retention-days: 14
       - name: Fail if reconciliation did not succeed
@@ -336,10 +392,12 @@ jobs:
           OUTCOME: ${{ steps.reconcile.outcome }}
           RC: ${{ steps.reconcile.outputs.rc }}
           RECONCILED: ${{ steps.select-sarif.outputs.reconciled }}
+          VERIFY: ${{ steps.verify.outcome }}
+          UPLOAD: ${{ steps.upload.outcome }}
         run: |
           if [ "$RC" = 3 ] && [ "$RECONCILED" = true ]; then
-            echo "::error title=Scorecard reconciliation incomplete::Reconciled SARIF was uploaded. Workflows that failed native action-lock verification keep their findings; the reconcile step names each one."
+            echo "::error title=Scorecard reconciliation incomplete::Reconciled SARIF upload: '$UPLOAD'. Workflows that failed native action-lock verification keep their findings; the reconcile step names each one."
           else
-            echo "::error title=Scorecard reconciliation failed::Reconcile outcome '$OUTCOME' (exit '$RC'). Raw SARIF was uploaded so results are not lost; this run fails by design."
+            echo "::error title=Scorecard reconciliation failed::Helper verify '$VERIFY', reconcile '$OUTCOME' (exit '${RC:-none}'). Raw SARIF upload: '$UPLOAD'. This run fails by design."
           fi
           exit 1

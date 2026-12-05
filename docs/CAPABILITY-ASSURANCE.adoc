@@ -38,7 +38,7 @@ Test source linked, not a claim that it was freshly executed or provides complet
 
 *Claim:* Run OSSF Scorecard, reconcile action-pin findings with native lock verification and upload SARIF; publish only from the default branch.
 
-*Prerequisites / boundary:* Scores are heuristic signals, not certification. The calling job must grant four permissions; check the caller with permissions.sh before pinning.
+*Prerequisites / boundary:* Scores are heuristic signals, not certification. The scan runs only in the reusable workflow; the composite action at path checks a caller's four job permissions and runs no scan.
 
 *Control evidence:* Not established in this pass.
 
