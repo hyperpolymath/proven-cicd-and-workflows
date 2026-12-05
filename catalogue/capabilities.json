@@ -56,6 +56,18 @@
       "template": "templates/secret-scanner-caller.yml"
     },
     {
+      "id": "scorecard",
+      "clade": "sentinel",
+      "status": "advisory",
+      "nature": "scanner",
+      "title": "OSSF Scorecard",
+      "summary": "Run OSSF Scorecard, reconcile action-pin findings with native lock verification and upload SARIF; publish only from the default branch.",
+      "limitations": "Scores are heuristic signals, not certification. The scan runs only in the reusable workflow; the composite action at path checks a caller's four job permissions and runs no scan.",
+      "path": "actions/scorecard-check/action.yml",
+      "workflow": ".github/workflows/scorecard-reusable.yml",
+      "template": "templates/scorecard-caller.yml"
+    },
+    {
       "id": "secrets",
       "clade": "sentinel",
       "status": "enforcing",
