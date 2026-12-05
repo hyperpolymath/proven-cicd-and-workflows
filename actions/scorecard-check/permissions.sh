@@ -42,9 +42,9 @@ while read -r job ref; do
     name=${pair%%:*} need=${pair#*:}
     if [[ "$kind" == '!!str' ]]; then
       have=$(yq -r "$scope" "$file")
-      case "$have" in write-all) have=write ;; read-all) have=read ;; *) have=none ;; esac
+      case "$have" in write-all) have='write' ;; read-all) have='read' ;; *) have='none' ;; esac
     elif [[ "$kind" == '!!map' ]]; then
-      have=$(yq -r "$scope[\"$name\"] // \"none\"" "$file")
+      have=$(yq -r "${scope}[\"$name\"] // \"none\"" "$file")
     else
       have=none
     fi
