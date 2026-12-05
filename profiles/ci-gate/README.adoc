@@ -128,7 +128,7 @@ Left out, beyond the general exclusions:
 * `Debt ratchet` (`governance.yml`): pull request only, skipped on the `main` push. `Deed conformance`, `K9 conformance` and `Existing A2ML (advisory)`: `continue-on-error` on an `ADVISORY` switch.
 * `Validate DEED manifests`, `Validate K9 contracts` and `Publish the lane badges` (`dogfood-gate.yml`): skipped on pull requests. The two `🟡 CHECK` jobs, `Validate eclexiaiser manifest`, `Dogfooding compliance summary`, `SonarQube` and the three jobs of `static-analysis-gate.yml` are advisory or third-party, as in the general list.
 * `quality.yml`, `codeql.yml` and `hypatia-scan.yml`: red on the pull request head and on `main`, so they cannot be required today.
-* `ci-gate.yml` itself: the validator forbids it.
+* `ci-gate.yml` itself: the validator forbids it. The verdict drops runs named `CI gate` before reading their jobs, so a profile that required that job would read `never reported` and fail.
 
 == The suite's own profile (`hyperpolymath/proven-cicd-and-workflows.json`)
 
