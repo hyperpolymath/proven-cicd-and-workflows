@@ -43,6 +43,7 @@ triggers, `if:` conditions and `continue-on-error`.
 |`hyperpolymath/panic-attack` |`ef1842e951b3b3df72ca8680fc3ca0b8579ac59d` (PR 306) |`7b9f145c2194eb0d46ace82a5a4518db5db38a5e`
 |`catachresis-colloquium/enaction-engine` |`ca71493265d2b8ca067271f67e2706e8a20bd3c1` (PR 139, merged) |`8bf43d18159cd4b612ebe0804113161d4cf5f4cf`
 |`hyperpolymath/scaffoldia` (2026-11-27, see "Onboarded 2026-11-27") |`0f9e8ce27efea4e5e69abcc9cecbcd95b9601be3` (PR 81) |`8c833fbe38c63561b7a9d7bc1c74f786c95d49d1`
+|`hyperpolymath/prover-images` (2026-12-05, see "Onboarded 2026-12-05") |`9697b1b638c3f04f0f00f34b542dbf27e3b5c33c` (PR 2) |`c972dc9912a52c7dfcc14be542a34bbcebd65d9a`
 |===
 
 Each name below was migrated to one entry per producing workflow, using the `path` of the workflow runs read at the two commits above (the producers were identical at both). Included in all three: `estate-rules`, `Estate Governance Policy`, `Central Estate CI/CD Audit`,
@@ -111,6 +112,23 @@ Left out, beyond the general exclusions (CodeQL matrix jobs and the advisory dog
 * `secret-scanner.yml`, `governance.yml` and `hypatia-scan.yml` ended with no jobs on PR 81, and `static-analysis-gate.yml` in `startup_failure`. `scan / gitleaks` is required by the ruleset on its own, so it is not repeated here. The scaffoldia pull request that adds the caller also moves `secret-scanner.yml` to this suite's reusable.
 * `workflow-linter.yml` and `e2e.yml` are red on `main` (`e2e.yml` is also path-filtered).
 * `wellknown-enforcement.yml`, `rhodibot.yml`, `label-triage.yml` and `boj-build.yml` are scheduled, issue-driven or skipped.
+
+== Onboarded 2026-12-05
+
+`hyperpolymath/prover-images`. The repository had no profile, so its `CI/gate` caller failed closed. The list was read from the authenticated API (`actions/workflows/<file>/runs?head_sha=`, then each run's `jobs?filter=latest`) at the pull request head `9697b1b638c3f04f0f00f34b542dbf27e3b5c33c` (PR 2) and the latest `main` push `c972dc9912a52c7dfcc14be542a34bbcebd65d9a`, under the rule at the top of this file, and checked with `validate-ci-gate-profile.sh`. The repository's `main` ruleset (`.github/rulesets/base.json`) requires no status check and `branches/main/protection` returns 404, so the list is derived from the rule, not from a ruleset.
+
+Listed (16 entries; every job succeeded at both commits, in a workflow with no path filter, no job-level `if:` that skips it on either event, and no `continue-on-error` on the job): `🔴 GATE: Empty-linter (invisible characters)` from both `dogfood-gate.yml` and `empty-linter.yml`, `estate-rules`, `Estate Governance Policy`, `check` (`guix-policy.yml`), `Idris2 proofs compile, no holes`, `actions.lock is in sync with the workflow YAML`, `Central Estate CI/CD Audit`, `openssf-compliance`, `Proven 3-outcome test & bench suite`, `Rust standalone tools and workspace gate`, `scan / gitleaks`, `scan / rust-secrets`, `scan / shell-secrets`, `check` (`security-policy.yml`), and `Squabble CI chains & required-context gate`.
+
+Evidence runs, pull request head then `main` push: `dogfood-gate.yml` 47494742299 / 46735770305; `empty-linter.yml` 47494742350 / 46735770527; `estate-rules.yml` 47494742426 / 46735770477; `governance.yml` 47494742455 / 46735770349; `guix-policy.yml` 47494742364 / 46735770542; `idris2-proofs.yml` 47494742435 / 46735769830; `lock-sync-gate.yml` 47494742480 / 46735770312; `main-estate-audit.yml` 47494742328 / 46735770531; `ossf-best-practices.yml` 47494742510 / 46735770664; `proven-tests.yml` 47494742472 / 46735770471; `rust-ci.yml` 47494742338 / 46735770723; `secret-scanner.yml` 47494742347 / 46735770308; `security-policy.yml` 47494742501 / 46735770435; `squabble.yml` 47494742332 / 46735770007.
+
+Left out, beyond the general exclusions:
+
+* `Canon lockstep` (`dogfood-gate.yml`): fetches the canon at run time, as in "Excluded, and why".
+* `lint-workflows` (`workflow-linter.yml`): `paths: ['.github/workflows/**']` on both `pull_request` and `push`, so a pull request that touches no workflow would fail the gate as `never reported`.
+* `Debt ratchet` (`governance.yml`): pull request only, skipped on the `main` push. `Deed conformance`, `K9 conformance` and `Existing A2ML (advisory)`: `continue-on-error` on an `ADVISORY` switch.
+* `Validate DEED manifests`, `Validate K9 contracts` and `Publish the lane badges` (`dogfood-gate.yml`): skipped on pull requests. The two `🟡 CHECK` jobs, `Validate eclexiaiser manifest`, `Dogfooding compliance summary`, `SonarQube` and the three jobs of `static-analysis-gate.yml` are advisory or third-party, as in the general list.
+* `quality.yml`, `codeql.yml` and `hypatia-scan.yml`: red on the pull request head and on `main`, so they cannot be required today.
+* `ci-gate.yml` itself: the validator forbids it.
 
 == The suite's own profile (`hyperpolymath/proven-cicd-and-workflows.json`)
 
