@@ -266,7 +266,11 @@
           # package's lifecycle scripts, and bun's package does not work without
           # them. The test clones standards at its own pin for the deed parser.
           # No action is added, so actions.lock is unchanged.
+          # !cancelled(): the step runs and reports even when an earlier step of this
+          # job failed (the ci-gate self-test is red on main), so its own evidence is
+          # never hidden. The job still fails whenever any step fails.
           name: "A3 check table",
+          if: "${{ !cancelled() }}",
           run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\n",
         },
       ],
