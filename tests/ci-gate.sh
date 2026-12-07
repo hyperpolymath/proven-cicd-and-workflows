@@ -316,6 +316,14 @@ if [[ " $* " == *" -i "* ]]; then
     code=500; [[ $err == *"HTTP 422"* ]] && code=422
     log "$code"; printf 'HTTP/2.0 %s Error\r\n\r\n{"message":"%s"}\n' "$code" "${err//\"/}"; echo "$err" >&2; exit 1
   fi
+  # the guard's re-read of one pull request's head (repos/R/pulls/N): heads.json maps the number to the head
+  # sha; `failhead` makes it HTTP 500; a number the map does not know is 404.
+  if [[ $path =~ ^repos/[^/]+/[^/]+/pulls/([0-9]+)$ ]]; then
+    [[ ! -f $D/failhead ]] || { log 500; printf 'HTTP/2.0 500 Internal Server Error\r\n\r\n{}\n'; echo "gh: HTTP 500 (pull)" >&2; exit 1; }
+    hs=$(jq -r --arg n "${BASH_REMATCH[1]}" '.[$n] // empty' "$D/heads.json")
+    if [[ -z $hs ]]; then log 404; printf 'HTTP/2.0 404 Not Found\r\n\r\n{"message":"Not Found"}\n'; echo "gh: Not Found (HTTP 404)" >&2; exit 1; fi
+    log 200; printf 'HTTP/2.0 200 OK\r\nX-Ratelimit-Remaining: 4999\r\n\r\n%s\n' "$(jq -cn --arg s "$hs" '{head: {sha: $s}}')"; exit 0
+  fi
   page=1; [[ $path =~ [\&?]page=([0-9]+) ]] && page=${BASH_REMATCH[1]}
   base=${path%&page=*}; per=100; [[ $base =~ per_page=([0-9]+) ]] && per=${BASH_REMATCH[1]}
   # the sweep's own reads: the repository (default branch), the branch (its head) and the open pull requests.
@@ -617,8 +625,8 @@ chk "a pending verdict stays pending when the guard is clean" "$(post_n 1 | cut 
 
 echo "== the tamper guard is folded into CI/gate (real guard scripts, the real REST layer, the fake GitHub) =="
 SUITE_R="$WORK/suite-real"; mkdir -p "$SUITE_R/scripts" "$SUITE_R/profiles/ci-gate/example"
-cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$PUBLISH" "$ROOT"/scripts/ci-gate-tamper-status.sh "$ROOT"/scripts/ci-gate-tamper-guard.sh "$SUITE_R/scripts/"
-cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$SUITE_R/profiles/ci-gate/"
+cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/ci-gate-base-evidence.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$PUBLISH" "$ROOT"/scripts/ci-gate-tamper-status.sh "$ROOT"/scripts/ci-gate-tamper-guard.sh "$SUITE_R/scripts/"
+cp "$ROOT"/profiles/ci-gate/validate.jq "$ROOT"/profiles/ci-gate/select-runs.jq "$ROOT"/profiles/ci-gate/join-checks.jq "$ROOT"/profiles/ci-gate/signature.jq "$SUITE_R/profiles/ci-gate/"
 cp "$FX/profile.json" "$SUITE_R/profiles/ci-gate/example/repo.json"
 g_files() { printf '%s\n' "$@" | jq -R '{filename: .}' | jq -s . > "$FAKEGH/files.json"; }
 g_events() { printf '%s\n' "$@" | jq -R 'split(" ") | {event: .[0], label: {name: .[1]}, created_at: .[2], actor: {login: (.[3] // "boss")}}' | jq -s . > "$FAKEGH/events.json"; }
@@ -626,6 +634,7 @@ g_commits() { printf '%s\n' "$@" | jq -R '{commit: {committer: {date: .}}}' | jq
 OTHERSHA=$(printf 'd%.0s' $(seq 40))
 g_pulls() { printf '%s\n' "$@" | jq -R 'select(length > 0) | split(":") | {number: (.[0] | tonumber), updated_at: "2026-11-17T10:00:00Z", head: {sha: .[1]}}' | jq -s . > "$FAKEGH/pulls.json"; }
 g_reset() { # a clean PR #7 at the head, and the guard's canned answers
+  pubreset; rm -f "$FAKEGH/failfiles" "$FAKEGH/failcommits" "$FAKEGH/failhead"   # the injected faults of the previous case
   pubreset; snap 1 "$DONE"; g_pulls "7:$SHA"; g_files README.adoc; g_events; g_commits 2026-11-17T10:00:00Z
   printf '{"boss":"admin","dev":"write"}' > "$FAKEGH/perms.json"; echo "{\"7\":\"$SHA\",\"12\":\"$SHA\"}" > "$FAKEGH/heads.json"
 }
@@ -1340,7 +1349,7 @@ SWEEP_UT="$SUITE_DIR/scripts/ci-gate-sweep.sh"
 tsweep_case() { # <tamper mode> [listing fails: 1] -> TC (calls), RC
   pubreset; mk_standin; echo "$1" > "$FAKEGH/tamper.mode"; : > "$FAKEGH/tamper.calls"
   set_pulls "4 $T1 21" "9 2026-11-17T10:01:00Z 21" "5 2026-11-17T10:02:00Z 22"; set_default 23
-  [[ -z ${2:-} ]] || touch "$FAKEGH/failpulls"
+  [[ -z ${2:-} ]] || touch "$FAKEGH/perm403pulls"   # a real error (403) on the listing; a 5xx would stop the sweep (the outage cases)
   for i in 21 22 23; do sweep_sha "$i" "$DONE"; done
   sweep; TC=$(sort "$FAKEGH/tamper.calls")
 }
@@ -1630,16 +1639,16 @@ for spec in 0:0 30:0 50:0 51:1 60:1 999999999999999999999999:1; do
 done
 # Template: workflow_run main path; pull_request only as the permanent gate-pr job (pr_start_ok).
 tpl_code() { grep -vE '^[[:space:]]*#' "$1"; }
-# The exact `if:` of the caller's main job: the gate's own runs are excluded, and `in_progress` is admitted
+# The exact `if:` of the caller's main job: the gate's own runs are excluded, `in_progress` is admitted
 # only for a re-run (run_attempt > 1), so a first attempt is filtered before any job starts.
-GATE_IF="    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1)))"
+GATE_IF="    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1))) && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))"
 # A pull_request trigger is allowed ONLY together with a same-repo-only gate-pr job
 # and a main job that does not also run on pull_request. pr_start_ok <code-lines-fn> <file>
 pr_start_ok() {
   local code=$1 file=$2
   "$code" "$file" | grep -qE '^  pull_request:' || return 1
   "$code" "$file" | grep -qxF "$GATE_IF" || return 1
-  "$code" "$file" | grep -qE "^    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository$" || return 1
+  "$code" "$file" | grep -qE "^    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot\[bot\]'$" || return 1
   "$code" "$file" | grep -qE '^  gate-pr:' || return 1
   ! "$code" "$file" | grep -qE 'pull_request_target|actions/checkout|github\.actor|actor\.login' || return 1
 }
@@ -1654,12 +1663,12 @@ tpl_code "$TEMPLATE" | grep -qE 'uses: hyperpolymath/proven-cicd-and-workflows/\
   && ok "template calls the reusable at the __CICD_SUITE_SHA__ placeholder" || bad "template does not call the reusable at the placeholder"
 tpl_code "$TEMPLATE" | grep -qE '^  schedule:' && tpl_code "$TEMPLATE" | grep -qE '^    - cron: ' && ok "template has the schedule trigger" || bad "template has no schedule trigger"
 tpl_code "$TEMPLATE" | grep -qE '^  workflow_dispatch:' && ok "template has the workflow_dispatch trigger" || bad "template has no workflow_dispatch trigger"
-tpl_code "$TEMPLATE" | grep -qE '^  pull-requests: read' && ok "template grants pull-requests: read" || bad "template does not grant pull-requests: read"
+tpl_code "$TEMPLATE" | grep -qE '^      pull-requests: read' && ok "template grants pull-requests: read (job level)" || bad "template does not grant pull-requests: read"
 tpl_code "$TEMPLATE" | grep -qxF "$GATE_IF" && ok "template main job if: excludes pull_request and the gate's own runs, and admits in_progress only for run_attempt > 1 (exact text)" || bad "template main job if: is wrong"
 tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_code "$TEMPLATE" | grep -q 'requested' \
   && ok "template workflow_run types are exactly [completed, in_progress] (GitHub sends no 'requested' for a re-run, so it is not added)" || bad "template workflow_run types are not exactly [completed, in_progress]"
 tpl_code "$FX/bad-template.yml" | grep -qxF "$GATE_IF" && bad "control: the planted bad template passes the exact if:" || ok "control: the exact if: check rejects the planted bad template"
-tpl_code "$TEMPLATE" | grep -qxF '  checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"
+tpl_code "$TEMPLATE" | grep -qxF '      checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"
 tpl_code "$TEMPLATE" | grep -qE '^  gate:' && ok "template job id is gate" || bad "template job id is not gate"
 tpl_code "$TEMPLATE" | grep -qE 'context: *"CI/gate"' && ok "template publishes CI/gate" || bad "template does not publish CI/gate"
 
@@ -1674,7 +1683,7 @@ self_code | grep -qE 'context: *"CI / gate"' && ok "it publishes the context the
 self_code | grep -qE '^  gate:' && ok "its job id is gate" || bad "its job id is not gate"
 self_code | grep -qxF "$GATE_IF" && ok "its main job if: is the template's, exactly (in_progress only for a re-run)" || bad "its main job if: differs from the template's"
 self_code | grep -qxF '    types: [completed, in_progress]' && ok "its workflow_run types are exactly [completed, in_progress]" || bad "its workflow_run types are not exactly [completed, in_progress]"
-self_code | grep -qxF '  checks: read' && ok "it grants checks: read" || bad "it does not grant checks: read"
+self_code | grep -qxF '      checks: read' && ok "it grants checks: read" || bad "it does not grant checks: read"
 pr_start_ok self_code "$SELF" && ok "the suite's caller: pull_request appears only as the gate-pr job" || bad "the suite's caller: the gate-pr shape is wrong"
 self_code | grep -qE '^[[:space:]]*concurrency:' && bad "the suite's caller has a concurrency block" || ok "the suite's caller has no concurrency block"
 NAMED=$(sed -n 's/^    workflows: \[\(.*\)\]$/\1/p' "$SELF" | tr ',' '\n' | sed 's/^ *"//; s/" *$//' | sort)

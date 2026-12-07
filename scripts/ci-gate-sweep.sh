@@ -71,6 +71,7 @@ rows="$WORK/rows.tsv"; : > "$rows"        # sha<TAB>source<TAB>state<TAB>descrip
 cand="$WORK/candidates.tsv"; : > "$cand"  # updated_at<TAB>sha<TAB>source
 : > "$WORK/pulls.tsv"
 stopped=''                                 # set to the reason when the GitHub API is unavailable: nothing further is read or evaluated
+listed=0                                   # 1 once the open pull request listing was read in full: its PR numbers are handed to the publisher (empty = none)
 
 # An unavailable read (the REST layer's code 2: 429, a rate-limit 403 past the budget, a 5xx, no answer) is not a
 # verdict and not a failure of the repository: the sweep stops at once and says what it did not read. Real errors
@@ -119,6 +120,7 @@ if [[ -z $stopped ]]; then
         errors=$((errors + 1))
       fi
     done < "$WORK/pulls.tsv"
+    listed=1
   elif ((rc == 2)); then
     read_unavailable 'the open pull request listing'
   else
@@ -186,9 +188,8 @@ while IFS=$'\t' read -r _ sha src; do
     state=error; desc='no verdict line in the publisher output'; errors=$((errors + 1))
   fi
   printf '%s\t%s\t%s\t%s\n' "$sha" "$src" "$state" "$desc" >> "$rows"
-  # The tamper guard for every open pull request with this head (a SHA can head several). It publishes
-  # its own context and never changes the CI/gate row; a guard that could not publish is an error.
-  prs=$(awk -F'\t' -v s="$sha" '$2 == s && $3 ~ /^PR #[0-9]+$/ {sub(/^PR #/, "", $3); print $3}' "$WORK/pulls.tsv" 2> /dev/null | sort -un | paste -sd' ' -)
+  # (`prs`, read above, names the pull requests with this head, for the "tamper guard not evaluated" row below;
+  # the publisher itself runs the guard inside the CI/gate verdict.)
   if (( unavail )); then
     stopped="the publisher for $sha"
     left=$(($(grep -c . "$WORK/todo.tsv") - n))

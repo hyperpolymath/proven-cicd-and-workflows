@@ -123,7 +123,7 @@ apply_guard() { # sets state, description and rc (only ever towards failure)
     out=$(env REPO="$REPO" HEAD_SHA="$HEAD_SHA" SUITE="$SUITE" RESULT="$res" bash "$TAMPER_STATUS" 2>&1) || grc=$?
     printf '%s\n' "$out"
     if grep -qF 'rate limited, no verdict' <<< "$out"; then
-      CI_GATE_RATE_LIMITED=1
+      CI_GATE_UNAVAILABLE=1
       die 'rate limited while reading the pull requests of this head'
     fi
   else
