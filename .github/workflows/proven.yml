@@ -254,9 +254,34 @@ jobs:
           persist-credentials: false
       - name: Move the suite out of the workspace (root-shape checks must not see it)
         run: mv .cicd-suite "$RUNNER_TEMP/cicd-suite" && echo "SUITE=$RUNNER_TEMP/cicd-suite" >> "$GITHUB_ENV"
-      - name: Measure, classify against the last 10 main runs, record
+      - name: Resolve the base commit (fails closed when there is none)
+        id: base
+        if: matrix.mode != 'absolute'
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || '' }}
+        run: |
+          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $BASE_SHA != 0000000000000000000000000000000000000000 ]] \
+            || { echo "::error::bench ${{ matrix.name }}: no base commit for this '${{ github.event_name }}' event (got '${BASE_SHA}'); relative mode cannot compare, and does not fall back to the absolute baseline"; exit 1; }
+          echo "sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+      - name: Check out the base into a separate directory
+        if: matrix.mode != 'absolute'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.base.outputs.sha }}
+          path: .bench-base
+          persist-credentials: false
+      - name: Move the base out of the workspace (root-shape checks must not see it)
+        if: matrix.mode != 'absolute'
+        run: mv .bench-base "$RUNNER_TEMP/bench-base"
+      - name: Measure base vs head in this job (relative by default), record
         env:
           GH_TOKEN: ${{ github.token }}
+          BENCH_MODE: ${{ matrix.mode }}
+          BENCH_BASE_DIR: ${{ runner.temp }}/bench-base
+          BENCH_HEAD_DIR: ${{ github.workspace }}
+          BENCH_ROUNDS: ${{ matrix.rounds }}
+          BENCH_OK_UPPER: ${{ matrix.ok_upper }}
+          BENCH_BAD_LOWER: ${{ matrix.bad_lower }}
           BENCH_NAME: ${{ matrix.name }}
           BENCH_COMMAND: ${{ matrix.command }}
           BENCH_METRIC: ${{ matrix.metric }}

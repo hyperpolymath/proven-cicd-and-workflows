@@ -1,0 +1,19 @@
+= Changelog
+:toc:
+
+== Unreleased
+
+=== Changed: bench lanes are relative (owner ruling 2026-12-07)
+
+* `proven / bench-<name>` now measures the change against its base in the same job: paired, interleaved
+  base/head runs, gated on the median head/base ratio and a fixed-seed bootstrap 95% CI
+  (OK: upper <= 1.10; Unacceptable: lower > 1.25; otherwise Inconclusive: rerun once with 2N rounds, then a
+  named warning). See `docs/PROVEN-ADOPTION.adoc` section 2.
+* Fail closed: a missing or empty base, or a failing `BENCH_COMMAND` on either side, fails the lane. No
+  silent fallback to a stored baseline.
+* The stored-baseline gate is retained only behind explicit `mode = "absolute"` in `[bench.NAME]`; its output
+  is labelled `ABSOLUTE mode`. `baselining` and `proven-bench-*` artifacts apply to that mode only.
+* New: `proven-gate bench-compare`, `scripts/proven-bench-relative.sh`, `tests/proven-bench-relative.sh`;
+  planner keys `mode`, `rounds`, `ok_upper`, `bad_lower`.
+* Why: `bench-root_shape` on rsr-template-repo main failed against a stored 0.8747 s baseline while CI took
+  13.5 to 18.4 s on unchanged code (about 0.05 s locally). No PR caused it.
