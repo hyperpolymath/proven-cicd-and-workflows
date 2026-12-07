@@ -467,7 +467,7 @@ edit is PR-BROKEN; billing and runner start failures stay Infra. Section 3.3 is 
   conformance test that reads the corpus at a pinned proven-cicd SHA, and Creusot contracts for
   properties 3-5 (squabbler already carries a `verification/` Creusot crate, and the Creusot gate
   is here). One implementation, one spec, proofs on the trajectory we already follow.
-* *Alternative*: a total Idris2 `classify` in `src/Proven/PrVerdict/`, compiled to C like
+* *Alternative*: a total Idris2 `classify` module (PrVerdict) in the proven library, compiled to C like
   `dist/proven-lock`, with facts extracted in bash and jq -- the pattern the lock gate uses. Most
   proof-native, but it gives the estate two classifiers (squabbler's board and this), which is a
   category-18 drift risk unless squabbler calls the binary.
