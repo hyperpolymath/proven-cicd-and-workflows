@@ -42,24 +42,40 @@ const DEFERRED = {
     "stamped copy of templates/proven-lock-gate.yml (proven-stamp.sh refuses hand edits); routing needs a template change and a re-stamp",
 };
 
-// Evaluate a GitHub expression made only of the operators the routing uses
-// (== != && || ! parentheses, single-quoted strings, github.* / vars.*
-// property chains). Its && and || return operands, as in JS. Missing context
-// values read as '' (GitHub reads them as null, which compares equal to '').
+// Evaluate the routing expression with a small parser (no eval): == != && ||,
+// parentheses, single-quoted strings, github.* / vars.* chains. && and || return
+// operands, as in GitHub expressions. Missing context values read as ''
+// (GitHub reads null, which compares equal to '').
 function evaluate(expr, ctx) {
   const body = expr.replace(/^\$\{\{\s*/, "").replace(/\s*\}\}$/, "");
-  const js = body
-    .split(/('(?:[^']|'')*')/)
-    .map((p, i) =>
-      i % 2 ? p : p.replace(/\b(github|vars)(\.[A-Za-z_]\w*)+/g, (m) => `$c(${JSON.stringify(m)})`),
-    )
-    .join("");
-  const $c = (path) => {
+  const tokens = body.match(/'(?:[^']|'')*'|[A-Za-z_][\w.]*|==|!=|&&|\|\||[()]/g) ?? [];
+  if (tokens.join("").length + (body.match(/\s/g) ?? []).length !== body.length) {
+    throw new Error("routing expression uses syntax the evaluator does not know");
+  }
+  let i = 0;
+  const lookup = (path) => {
     let v = ctx;
     for (const k of path.split(".")) v = v == null ? v : v[k];
     return v == null ? "" : v;
   };
-  return new Function("$c", `return (${js});`)($c);
+  const primary = () => {
+    const t = tokens[i++];
+    if (t === "(") { const v = or(); if (tokens[i++] !== ")") throw new Error("missing )"); return v; }
+    if (t?.startsWith("'")) return t.slice(1, -1).replaceAll("''", "'");
+    if (t && /^[A-Za-z_]/.test(t)) return lookup(t);
+    throw new Error(`unexpected token ${t}`);
+  };
+  const equality = () => {
+    const l = primary();
+    if (tokens[i] === "==" || tokens[i] === "!=") { const op = tokens[i++]; const r = primary(); return op === "==" ? l === r : l !== r; }
+    return l;
+  };
+  // && and || return an operand (not a boolean), short-circuiting, as in GitHub's language.
+  const and = () => { let v = equality(); while (tokens[i] === "&&") { i++; const r = equality(); v = v ? r : v; } return v; };
+  const or = () => { let v = and(); while (tokens[i] === "||") { i++; const r = and(); v = v ? v : r; } return v; };
+  const result = or();
+  if (i !== tokens.length) throw new Error("trailing tokens");
+  return result;
 }
 
 const ME = "hyperpolymath/proven-cicd-and-workflows";
