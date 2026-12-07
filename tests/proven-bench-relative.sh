@@ -33,9 +33,12 @@ run slowb "$work/slow" "$work/base" "$CMD"; expect 'a FASTER head is OK' 0
 # determinism: identical samples + seed -> identical verdict and CI
 a=$("$gate" bench-compare --base 1,1.1,0.9,1,1.05,1,0.95,1,1.1 --head 1,1.3,0.9,1.4,1.05,1,1.2,1,1.1); b=$("$gate" bench-compare --base 1,1.1,0.9,1,1.05,1,0.95,1,1.1 --head 1,1.3,0.9,1.4,1.05,1,1.2,1,1.1)
 [[ -n $a && $a == "$b" ]] && ok 'determinism: the same inputs and seed give the same verdict and CI' || no "nondeterministic: $a vs $b"
-B25=$(awk 'BEGIN{srand(3); for(i=0;i<25;i++) printf "%s%.4f", (i?",":""), 1+0.2*(rand()-0.5)}'); H25=$(awk 'BEGIN{srand(4); for(i=0;i<25;i++) printf "%s%.4f", (i?",":""), 1.05+0.4*(rand()-0.5)}')
-c1=$("$gate" bench-compare --base "$B25" --head "$H25" --seed 1 | jq -c .ci95); c2=$(for sd in 2 3 4 5 6 7; do "$gate" bench-compare --base "$B25" --head "$H25" --seed $sd | jq -c .ci95; done | sort -u | tr '\n' ' '); c1b=$("$gate" bench-compare --base "$B25" --head "$H25" --seed 1 | jq -c .ci95)
-[[ $c1 == "$c1b" && $c2 != "$c1 " ]] && ok 'other seeds can move the CI (the seed is really used); the same seed never does' || no "seed ignored: $c1 $c2"
+# fixed, widely dispersed literals (no awk rand(): its output differs between awk implementations)
+B25=1.00,1.31,0.82,1.12,0.95,1.44,0.88,1.05,1.21,0.79,1.36,0.91,1.08,1.52,0.85,1.17,0.97,1.28,0.76,1.10,1.40,0.93,1.03,1.25,0.89
+H25=1.10,0.80,1.50,0.95,1.35,0.85,1.20,1.45,0.90,1.05,1.30,0.78,1.15,1.40,0.98,1.25,0.83,1.55,1.02,1.33,0.87,1.18,1.42,0.92,1.08
+c1=$("$gate" bench-compare --base "$B25" --head "$H25" --seed 1 | jq -c .ci95); c1b=$("$gate" bench-compare --base "$B25" --head "$H25" --seed 1 | jq -c .ci95)
+c2=$(for sd in $(seq 2 40); do "$gate" bench-compare --base "$B25" --head "$H25" --seed $sd | jq -c .ci95; done | sort -u | wc -l)
+[[ $c1 == "$c1b" && $c2 -ge 2 ]] && ok 'other seeds can move the CI (the seed is really used); the same seed never does' || no "seed ignored: $c1 $c2"
 # noisy but equal: never Unacceptable
 for s in 1 2 3 4 5 6 7 8; do
   b=$(awk -v s=$s 'BEGIN{srand(s); for(i=0;i<9;i++) printf "%s%.4f", (i?",":""), 1+0.15*(rand()-0.5)}'); h=$(awk -v s=$((s+100)) 'BEGIN{srand(s); for(i=0;i<9;i++) printf "%s%.4f", (i?",":""), 1+0.15*(rand()-0.5)}')
@@ -74,7 +77,7 @@ run abs "$work/base" "$work/same" 'echo 100' 5 BENCH_MODE=absolute BENCH_HISTORY
 echo "base resolution (scripts/proven-bench-base.sh):"
 bb() { OUT=$(cd "$1" && shift && env -u GH_TOKEN -u GITHUB_SHA "$@" bash "$root/scripts/proven-bench-base.sh" 2>"$work/bb.err"); RC=$?; ERR=$(cat "$work/bb.err"); }
 g() { git -c user.email=t@t -c user.name=t -c commit.gpgsign=false "$@"; }
-rm -rf "$work/o" "$work/c"; git init -q -b main "$work/o"; ( cd "$work/o" && echo 1 >f && git add f && g commit -qm m1 && echo 2 >f && g commit -qm m2 )
+rm -rf "$work/o" "$work/c"; git init -q -b main "$work/o"; ( cd "$work/o" && echo 1 >f && git add f && g commit -qm m1 && echo 2 >f && g commit -qam m2 )
 fork=$(git -C "$work/o" rev-parse HEAD)
 git -C "$work/o" checkout -q -b feat; ( cd "$work/o" && echo 3 >f && g commit -qam f1 && echo 4 >f && g commit -qam f2 ); git -C "$work/o" checkout -q main; ( cd "$work/o" && echo 5 >f && g commit -qam m3 ); git -C "$work/o" branch -q -f dflt main
 git clone -q --no-tags --depth=1 -b feat "file://$work/o" "$work/c" 2>/dev/null
