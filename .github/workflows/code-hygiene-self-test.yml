@@ -257,6 +257,14 @@
           # Hard: a tracer that miscounts would make every coverage report lie.
           run: "bash tests/proven-coverage-gate.sh",
         },
+        {
+          # The A3 check table (profiles/estate-gate/estate-gate_praxis.deed) and its
+          # checker: table tests G20-G24 and G26, ten mutants refused, and the
+          # required set of fixture repositories. Bun at the suite's pinned version
+          # (as proven.yml installs it); the test clones standards at its own pin
+          # for the deed parser. No action is added, so actions.lock is unchanged.
+          run: "npm install -g bun@1.4.5 && bash tests/estate-gate-table.sh",
+        },
       ],
     },
     # The whole-repository coverage run (scripts/proven-coverage.sh). Report

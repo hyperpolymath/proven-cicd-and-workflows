@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= The A3 check table (stage 1 pilot)
+
+`estate-gate_praxis.deed` is the check table of standards
+`docs/estate-reconciliation/A3-estate-gate.adoc` section 5: which checks the
+single required status `estate-gate` needs, keyed by capability. It is the
+A3 replacement for the per-file detection of standards `config/rulesets/gates.json`.
+
+*Status: stage 1 pilot, 2026-12-07.* It holds the rows the two pilot
+repositories need (`hyperpolymath/rsr-template-repo`, `hyperpolymath/mathesis`;
+owner ruling 2026-12-02). Nothing reads it yet: there is no `estate-gate`
+aggregate, publisher or caller, and no ruleset requires `estate-gate`.
+
+== Rows and their sources
+
+[cols="2,1,1,3",options="header"]
+|===
+| Check | `:when` | Obligation | Source
+
+| `governance`, `secret-scan`, `hypatia-scan` | baseline | required | A3 5.3 (inline-job rows, 900 s)
+| `codeql` | baseline | advisory | A3 5.3, E5
+| `contractiles` | baseline | required | A3 5.3, E12
+| `workflow-integrity` | baseline | advisory | A3 5.6.5 (no `:timeout`: see below)
+| `agda` | `agda` | required | owner ruling 2026-12-07, per-prover rows
+| `idris2-abi` | `idris2` | required | owner ruling 2026-12-07, per-prover rows
+| `zig-ci` | `zig` | required | A3 5.3
+|===
+
+A capability is *declared* by a repo deed's `(rsr-profile :capabilities)`
+(owner ruling 2026-12-07; standards A7 J39 keeps that clause) or *detected* by
+a row's `:detect` globs over the files git tracks (A3 section 6, law G4).
+`formal-proofs` carries no check of its own.
+
+== Checking it
+
+[source,bash]
+----
+STANDARDS_DIR=/path/to/standards bash tests/estate-gate-table.sh
+----
+
+`scripts/check-estate-gate-table.sh table` runs A3 tests G20 to G24 and G26.
+`scripts/check-estate-gate-table.sh required TABLE REPO_DEED REPO_ROOT` prints
+a repository's required set and any detected-but-undeclared capability.
+
+== Open points for the owner
+
+* A3 5.6.5 gives `workflow-integrity` `:timeout 300`; A3 test G24 rejects
+  `:timeout` on a `github` row other than the three inline-job rows. The
+  table follows G24 until A3 settles it.
+* Six checks have no catalogue home (G22 reports them): `governance`,
+  `hypatia-scan`, `codeql`, `contractiles`, `workflow-integrity`, `zig-ci` (A3 E4).

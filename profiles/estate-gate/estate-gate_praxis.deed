@@ -1,0 +1,41 @@
+;; SPDX-License-Identifier: MPL-2.0
+;; SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
+;;
+;; The A3 check table (standards docs/estate-reconciliation/A3-estate-gate.adoc
+;; section 5): which checks the single required status `estate-gate` needs, by
+;; capability. STAGE 1 PILOT, 2026-12-07: rows for the two pilot repositories
+;; only (hyperpolymath/rsr-template-repo, hyperpolymath/mathesis), owner ruling
+;; 2026-12-02. Nothing reads this table yet; no ruleset requires estate-gate.
+;;
+;; Sources of the rows:
+;;   * baseline rows: A3 5.3 (first population), 5.6.5 (workflow-integrity).
+;;   * per-prover rows: owner ruling 2026-12-07 ("per-prover rows"): the
+;;     prover capability a repo declares carries the check; formal-proofs
+;;     itself carries none. Check ids are the catalogue's (catalogue/
+;;     capabilities.json): agda, idris2-abi.
+;;   * zig: A3 5.3 (`zig-ci`, a repo-local workflow; no catalogue home).
+;; workflow-integrity has no :timeout here although A3 5.6.5 gives it 300:
+;; A3 test G24 rejects :timeout on a github row other than the three
+;; inline-job rows. The two disagree; reported for the owner to settle.
+;; A capability is declared by a repo's (rsr-profile :capabilities) (owner
+;; ruling 2026-12-07; A7 J39 keeps that clause) or detected by :detect (G4).
+;;
+;; :beholding-chora is the hyperpolymath estate chora, as for every estate
+;; praxis deed (chora-registry seed).
+(praxis-deed
+  :schema-version "1.0.0"
+  :canonical-name "estate-gate"
+  :beholding-chora #uuid"0889b37b-defb-831f-973c-e119500db00e"
+  (checks
+    (check :id "governance" :when baseline :obligation required :runs-on github :timeout 900 :rule "check/governance")
+    (check :id "secret-scan" :when baseline :obligation required :runs-on github :timeout 900 :rule "check/secret-scan")
+    (check :id "hypatia-scan" :when baseline :obligation required :runs-on github :timeout 900 :rule "check/hypatia-scan")
+    (check :id "codeql" :when baseline :obligation advisory :runs-on github :rule "check/codeql")
+    (check :id "contractiles" :when baseline :obligation required :runs-on github :rule "check/contractiles")
+    (check :id "workflow-integrity" :when baseline :obligation advisory :runs-on github :rule "check/workflow-integrity")
+    (check :id "agda" :when agda :obligation required :runs-on github
+           :detect ("**/*.agda") :rule "check/agda")
+    (check :id "idris2-abi" :when idris2 :obligation required :runs-on github
+           :detect ("**/*.ipkg") :rule "check/idris2-abi")
+    (check :id "zig-ci" :when zig :obligation required :runs-on github
+           :detect ("build.zig" "*/build.zig") :rule "check/zig-ci")))
