@@ -169,3 +169,11 @@ A check may become *required* in a repository only with recorded proof (design `
 ----
 
 `sha` is the default-branch head the positive run was on; `run_id` is that successful run; `negative_run_id` is a different run in which the check failed on a planted defect; `at` is UTC to the second. The validator (`validate.jq`) enforces exactly this shape and nothing else: an unknown member, a short or upper-case sha, a non-integer or zero run id, equal run ids, or an offset timestamp are refused. The member is optional until wave 2: existing profiles need no changes, and the verdict script reads only `job` and `workflow`. The validator checks *shape*, not truth: it does not call the API to prove the runs exist or that they say what the entry claims; that comparison belongs to the steward's daily re-check (design 4.3).
+
+== Onboarded 2026-12-07
+
+`hyperpolymath/nextgen-particularity` and `hyperpolymath/trope-studio`, both minted from `rsr-template-repo` on 2026-12-02 (draft PRs nextgen-particularity#1 and trope-studio#4). Neither had a profile, so each `CI/gate` caller failed closed ("no CI/gate profile").
+
+*This list was not derived under the rule at the top of this file.* These repositories have no `main` history of their own and, when the list was written, most workflow runs on the pull request heads were still queued, so no run of the listed jobs could be read at both commits. The list is instead the set "included in all" the repositories above, taken only where the workflow file in each repository is byte-identical across the two repositories and defines the job with that name and no path filter (read from the files at nextgen-particularity `2b0093d89673926807e50b2a7061e626ab11f129` and trope-studio `27cd1633652fbd978fc9fed944e661e08c1b288e`). Of the eleven entries, only `actions.lock is in sync with the workflow YAML` had been seen to succeed on those heads. It should be re-checked against real runs once they finish; a listed job that never reports makes the gate fail closed, which is the intended behaviour.
+
+Left out: `Proven suite verdict`, `Agda, Rocq and Lean in the pinned Guix`, `mint-gates`, `Rust standalone tools and workspace gate` and `scan / rust-secrets` (these repositories carry no Rust or Agda code of their own yet; add them when that changes), and everything excluded above.
