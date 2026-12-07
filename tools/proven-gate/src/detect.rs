@@ -514,12 +514,44 @@ fn plan_benches(m: &Table, errors: &mut Vec<String>) -> Vec<Value> {
                 errors.push(format!("bench-invalid: [bench.{name}] needs a command"));
                 continue;
             };
+            let mode = t.get("mode").map(tstr).unwrap_or_else(|| "relative".into());
+            if mode != "relative" && mode != "absolute" {
+                errors.push(format!("bench-invalid: [bench.{name}] mode must be \"relative\" or \"absolute\", got {mode:?}"));
+                continue;
+            }
+            // A supplied but invalid setting is a configuration error, never a silent default.
+            let num = |k: &str, d: f64, errors: &mut Vec<String>| -> Option<f64> {
+                match t.get(k) {
+                    None => Some(d),
+                    Some(v) => match v.as_float().or_else(|| v.as_integer().map(|i| i as f64)) {
+                        Some(x) if x.is_finite() && x > 0.0 => Some(x),
+                        _ => { errors.push(format!("bench-invalid: [bench.{name}] {k} must be a positive number (integer or float), got {v}")); None }
+                    },
+                }
+            };
+            let rounds = match t.get("rounds") {
+                None => Some(9),
+                Some(v) => match v.as_integer().filter(|r| (5..=25).contains(r)) {
+                    Some(r) => Some(r),
+                    None => { errors.push(format!("bench-invalid: [bench.{name}] rounds must be an integer from 5 to 25, got {v}")); None }
+                },
+            };
+            let (ok_upper, bad_lower) = (num("ok_upper", 1.10, errors), num("bad_lower", 1.25, errors));
+            let (Some(rounds), Some(ok_upper), Some(bad_lower)) = (rounds, ok_upper, bad_lower) else { continue };
+            if bad_lower < ok_upper {
+                errors.push(format!("bench-invalid: [bench.{name}] bad_lower ({bad_lower}) must be at least ok_upper ({ok_upper})"));
+                continue;
+            }
             out.push(json!({
                 "name": name,
                 "command": cmd,
                 "metric": t.get("metric").map(tstr).unwrap_or_else(|| "seconds".into()),
                 "lower_is_better": t.get("lower_is_better").and_then(T::as_bool).unwrap_or(true),
                 "baselining": t.get("baselining").and_then(T::as_bool).unwrap_or(false),
+                "mode": t.get("mode").map(tstr).unwrap_or_else(|| "relative".into()),
+                "rounds": rounds,
+                "ok_upper": ok_upper,
+                "bad_lower": bad_lower,
             }));
         }
     }
