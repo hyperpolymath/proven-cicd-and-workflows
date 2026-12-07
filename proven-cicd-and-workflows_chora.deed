@@ -1,0 +1,37 @@
+;; SPDX-License-Identifier: MPL-2.0
+;; SPDX-FileCopyrightText: 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
+;;
+;; The repo deed of proven-cicd-and-workflows (one deed per repo, D312).
+;;
+;; The repository was born hyperpolymath/cicd-suite on 2026-08-07 and renamed
+;; proven-cicd-and-workflows on 2026-11-09 (commit 99d0950). The history of
+;; hyperpolymath/proven-cicd was merged into it on 2026-11-10 (commit
+;; db37bae); that merge brings in history, not a second identity.
+;;
+;; It had no chora and was not registered. It was registered late on
+;; 2026-12-07 under L1a (CHORA-SPEC v0.4.11), so :repo-uuid is the ADR-008
+;; profile C UUIDv8 of its birth path in the chora-registry domain:
+;;   uuid-v8 chora-registry github.com/hyperpolymath/cicd-suite
+;; as hyperpolymath/chora-registry's seed records it (chora-registry#134).
+;; Written as the opaque #uuid (U4); it never changes on a rename (U1).
+;; :beholding-chora is the hyperpolymath estate chora, as the seed records it.
+;;
+;; This deed carries only identity, placement and lineage. It declares no
+;; (rsr-profile) and no (agentic), (neurosym) or (playbook): none was
+;; translated from anything, and none is asserted here without evidence.
+(repo-deed
+  :schema-version "1.0.0"
+  :canonical-name "proven-cicd-and-workflows"
+  :repo-uuid #uuid"9fd47a50-a689-8483-9821-25d475761e6b"
+  :beholding-chora #uuid"0889b37b-defb-831f-973c-e119500db00e"
+  (identity :owner "hyperpolymath" :primary-forge github :prefixed-name "proven-cicd-and-workflows")
+  ; Copied from this repo's record in the chora-registry seed (CA1); owner
+  ; ruling 2026-12-07: rm primary, gv secondary.
+  (clade
+    (placement :scheme clade-12 :category rm :primary #t)
+    (placement :scheme clade-12 :category gv :rank 1))
+  (lineage
+    :type standalone
+    :previous-names ("cicd-suite")
+    :parent ""
+    :born "2026-08-07"))
