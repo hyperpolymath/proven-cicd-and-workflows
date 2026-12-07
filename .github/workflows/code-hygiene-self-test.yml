@@ -260,10 +260,14 @@
         {
           # The A3 check table (profiles/estate-gate/estate-gate_praxis.deed) and its
           # checker: table tests G20-G24 and G26, ten mutants refused, and the
-          # required set of fixture repositories. Bun at the suite's pinned version
-          # (as proven.yml installs it); the test clones standards at its own pin
-          # for the deed parser. No action is added, so actions.lock is unchanged.
-          run: "npm install -g bun@1.4.5 && bash tests/estate-gate-table.sh",
+          # required set of fixture repositories. Bun is the pin in
+          # proven/pins/toolchain.tsv, from the release archive checked by sha256
+          # (the shellcheck pattern below), never npm: an npm install runs the
+          # package's lifecycle scripts, and bun's package does not work without
+          # them. The test clones standards at its own pin for the deed parser.
+          # No action is added, so actions.lock is unchanged.
+          name: "A3 check table",
+          run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\n",
         },
       ],
     },

@@ -24,17 +24,17 @@
 # Exit: 0 pass; 1 a test failed; 2 usage, tool or parse error. Fail-closed.
 set -euo pipefail
 
-die() { printf 'check-estate-gate-table: %s\n' "$*" >&2; exit 2; }
+die() { local msg="$*"; printf "check-estate-gate-table: %s\n" "$msg" >&2; exit 2; }
 fail=0
-bad() { printf 'FAIL %s\n' "$*"; fail=1; }
+bad() { local msg="$*"; printf "FAIL %s\n" "$msg"; fail=1; }
 
-[ $# -ge 1 ] || die "usage: table TABLE CAPABILITIES CATALOGUE | required TABLE REPO_DEED REPO_ROOT"
+[[ $# -ge 1 ]] || die "usage: table TABLE CAPABILITIES CATALOGUE | required TABLE REPO_DEED REPO_ROOT"
 mode=$1; shift
 for t in jq bun git; do command -v "$t" >/dev/null 2>&1 || die "missing tool: $t"; done
 LINT="${STANDARDS_DIR:-}/1-formats/deed/tools/deed_lint.js"
-if [ -z "${STANDARDS_DIR:-}" ] || [ ! -f "$LINT" ]; then die "set STANDARDS_DIR to a standards checkout (needs $LINT)"; fi
+if [[ -z "${STANDARDS_DIR:-}" ]] || [[ ! -f "$LINT" ]]; then die "set STANDARDS_DIR to a standards checkout (needs $LINT)"; fi
 
-ast() { bun "$LINT" --ast-json "$1" 2>/dev/null || die "not a valid deed: $1"; }
+ast() { local file=$1; bun "$LINT" --ast-json "$file" 2>/dev/null || die "not a valid deed: $file"; }
 
 # Rows of the (checks) clause as JSON objects, one per line.
 # A field's value: string/symbol/integer -> scalar; list -> array of scalars.
@@ -52,14 +52,14 @@ rows_of() {
 
 case "$mode" in
 table)
-  [ $# -eq 3 ] || die "usage: table TABLE CAPABILITIES CATALOGUE"
+  [[ $# -eq 3 ]] || die "usage: table TABLE CAPABILITIES CATALOGUE"
   table=$1; caps=$2; cat=$3
-  if [ ! -f "$caps" ] || [ ! -f "$cat" ]; then die "missing CAPABILITIES or CATALOGUE"; fi
+  if [[ ! -f "$caps" ]] || [[ ! -f "$cat" ]]; then die "missing CAPABILITIES or CATALOGUE"; fi
   a="$(ast "$table")"
   # G20: head and one (checks) clause.
   [ "$(jq -r .head <<<"$a")" = praxis-deed ] || bad "G20 head is $(jq -r .head <<<"$a"), want praxis-deed"
   rows="$(rows_of <<<"$a" 2>&1)" || { printf "FAIL %s\n" "${rows#jq: error*: }"; exit 1; }
-  [ -n "$rows" ] || bad "G20 the (checks) clause is empty"
+  [[ -n "$rows" ]] || bad "G20 the (checks) clause is empty"
   catids="$(jq -r '(.capabilities // .) | .[] | (.id // .name)' "$cat" 2>/dev/null)" || die "catalogue is not JSON: $cat"
   inline="governance secret-scan hypatia-scan"   # A3 5.3 inline-job rows
   timed_github="$inline workflow-integrity"     # A3 v0.2.14 G24 (E14)
@@ -73,41 +73,41 @@ table)
     det=$(jq -r '(.obj.detect // null) | if . == null then "" else tostring end' <<<"$r")
     # Field set and kinds (5.1).
     extra=$(jq -r '.fields | map(.key) - ["id","when","obligation","runs-on","timeout","detect","rule"] | join(" ")' <<<"$r")
-    [ -z "$extra" ] || bad "row $n ($id): unknown field(s) $extra"
+    [[ -z "$extra" ]] || bad "row $n ($id): unknown field(s) $extra"
     dup=$(jq -r '.fields | map(.key) | group_by(.) | map(select(length > 1) | .[0]) | join(" ")' <<<"$r")
-    [ -z "$dup" ] || bad "row $n ($id): repeated field(s) $dup"
+    [[ -z "$dup" ]] || bad "row $n ($id): repeated field(s) $dup"
     if [ -z "$id" ] || [ "$(jq -r ".kinds.id" <<<"$r")" != string ]; then bad "row $n: :id missing or not a string"; fi
     [ "$(jq -r '.kinds.when // ""' <<<"$r")" = symbol ] || bad "row $n ($id): :when missing or not a symbol"
     case "$ob" in required|advisory) ;; *) bad "row $n ($id): :obligation '$ob' is not required|advisory";; esac
     case "$ro" in github|owned|either) ;; *) bad "row $n ($id): :runs-on '$ro' is not github|owned|either";; esac
     # G21: :when is baseline or a capability term.
-    if [ "$w" != baseline ] && ! grep -qxF -- "$w" "$caps"; then bad "G21 row $n ($id): :when '$w' is not baseline or a capability term"; fi
+    if [[ "$w" != baseline ]] && ! grep -qxF -- "$w" "$caps"; then bad "G21 row $n ($id): :when '$w' is not baseline or a capability term"; fi
     # :detect only on a capability row, as a list of strings.
-    if [ -n "$det" ]; then
-      [ "$w" != baseline ] || bad "row $n ($id): a baseline row has no :detect"
+    if [[ -n "$det" ]]; then
+      [[ "$w" != baseline ]] || bad "row $n ($id): a baseline row has no :detect"
       [ "$(jq -r '.kinds.detect' <<<"$r")" = list ] || bad "row $n ($id): :detect is not a list"
     fi
     # G22: catalogue home, reported.
     grep -qxF -- "$id" <<<"$catids" || printf 'REPORT G22 no-home %s\n' "$id"
     # G23: (:id, :when) unique.
-    k="$id|$w"; [ -z "${seen[$k]:-}" ] || bad "G23 (:id, :when) = ($id, $w) appears twice"; seen[$k]=1
+    k="$id|$w"; [[ -z "${seen[$k]:-}" ]] || bad "G23 (:id, :when) = ($id, $w) appears twice"; seen[$k]=1
     # G24: timeouts.
-    if [ -n "$to" ]; then
+    if [[ -n "$to" ]]; then
       [ "$(jq -r '.kinds.timeout' <<<"$r")" = integer ] || bad "row $n ($id): :timeout is not an integer"
-      if [ "$ro" = github ] && [[ " $timed_github " != *" $id "* ]]; then
+      if [[ "$ro" = github ]] && [[ " $timed_github " != *" $id "* ]]; then
         bad "G24 row $n ($id): a github row other than the inline-job rows and workflow-integrity has :timeout"
       fi
-    elif [ "$ro" = owned ] || [ "$ro" = either ] || [[ " $inline " == *" $id "* ]]; then
+    elif [[ "$ro" = owned ]] || [[ "$ro" = either ]] || [[ " $inline " == *" $id "* ]]; then
       printf 'REPORT G24 default-timeout %s 900\n' "$id"
     fi
     # G26: :rule is check/<id>.
-    [ "$rule" = "check/$id" ] || bad "G26 row $n ($id): :rule '$rule' is not 'check/$id'"
+    [[ "$rule" = "check/$id" ]] || bad "G26 row $n ($id): :rule '$rule' is not 'check/$id'"
   done <<<"$rows"
-  [ "$fail" -eq 0 ] && printf 'check-estate-gate-table: table PASS (%d rows)\n' "$n"
+  [[ "$fail" -eq 0 ]] && printf 'check-estate-gate-table: table PASS (%d rows)\n' "$n"
   exit "$fail"
   ;;
 required)
-  [ $# -eq 3 ] || die "usage: required TABLE REPO_DEED REPO_ROOT"
+  [[ $# -eq 3 ]] || die "usage: required TABLE REPO_DEED REPO_ROOT"
   table=$1; deed=$2; root=$3
   git -C "$root" rev-parse --git-dir >/dev/null 2>&1 || die "not a git checkout: $root"
   rows="$(ast "$table" | rows_of)" || die "table does not parse as an A3 table"
@@ -123,9 +123,9 @@ required)
     local g=$1 out="" i c
     for ((i = 0; i < ${#g}; i++)); do
       c=${g:i:1}
-      if [ "${g:i:3}" = "**/" ]; then out+="(.*/)?"; i=$((i+2))
-      elif [ "$c" = "*" ]; then out+="[^/]*"
-      elif [ "$c" = "?" ]; then out+="[^/]"
+      if [[ "${g:i:3}" = "**/" ]]; then out+="(.*/)?"; i=$((i+2))
+      elif [[ "$c" = "*" ]]; then out+="[^/]*"
+      elif [[ "$c" = "?" ]]; then out+="[^/]"
       elif [[ "$c" =~ [.+^$\(\)\[\]\{\}\|\\] ]]; then out+="\\$c"
       else out+="$c"; fi
     done
@@ -134,24 +134,24 @@ required)
   declare -A S=()
   while IFS= read -r r; do
     w=$(jq -r '.obj.when' <<<"$r")
-    [ "$w" = baseline ] && continue
+    [[ "$w" = baseline ]] && continue
     while IFS= read -r g; do
-      [ -n "$g" ] || continue
+      [[ -n "$g" ]] || continue
       grep -qE "$(glob_re "$g")" <<<"$files" && S[$w]=1
     done < <(jq -r '.obj.detect // [] | .[]' <<<"$r")
   done <<<"$rows"
-  inD() { grep -qxF -- "$1" <<<"$D"; }
+  in_declared() { local cap=$1; grep -qxF -- "$cap" <<<"$D"; }
   while IFS= read -r r; do
     id=$(jq -r '.obj.id' <<<"$r"); w=$(jq -r '.obj.when' <<<"$r"); ob=$(jq -r '.obj.obligation' <<<"$r")
-    [ "$ob" = required ] || continue
-    if [ "$w" = baseline ]; then why=baseline
-    elif inD "$w" && [ -n "${S[$w]:-}" ]; then why=declared+detected
-    elif inD "$w"; then why=declared
-    elif [ -n "${S[$w]:-}" ]; then why=detected
+    [[ "$ob" = required ]] || continue
+    if [[ "$w" = baseline ]]; then why=baseline
+    elif in_declared "$w" && [[ -n "${S[$w]:-}" ]]; then why=declared+detected
+    elif in_declared "$w"; then why=declared
+    elif [[ -n "${S[$w]:-}" ]]; then why=detected
     else continue; fi
     printf 'required %s %s %s\n' "$id" "$w" "$why"
   done <<<"$rows"
-  for c in "${!S[@]}"; do inD "$c" || printf 'drift detected-not-declared %s\n' "$c"; done | sort
+  for c in "${!S[@]}"; do in_declared "$c" || printf 'drift detected-not-declared %s\n' "$c"; done | sort
   ;;
 *) die "unknown mode: $mode" ;;
 esac

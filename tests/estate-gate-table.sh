@@ -26,7 +26,7 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 command -v bun >/dev/null 2>&1 || { echo "estate-gate-table: not_run: bun is not installed" >&2; exit 2; }
-if [ -z "${STANDARDS_DIR:-}" ]; then
+if [[ -z "${STANDARDS_DIR:-}" ]]; then
   git init -q "$WORK/standards"
   git -C "$WORK/standards" fetch -q --depth 1 https://github.com/metadatastician/standards "$STANDARDS_PIN" \
     || { echo "estate-gate-table: not_run: cannot fetch standards at $STANDARDS_PIN" >&2; exit 2; }
@@ -35,16 +35,16 @@ if [ -z "${STANDARDS_DIR:-}" ]; then
 fi
 export STANDARDS_DIR
 GATES="$STANDARDS_DIR/.machine_readable/template-capability-gates.toml"
-[ -f "$GATES" ] || { echo "estate-gate-table: not_run: no $GATES" >&2; exit 2; }
+[[ -f "$GATES" ]] || { echo "estate-gate-table: not_run: no $GATES" >&2; exit 2; }
 CAPS="$WORK/caps.txt"
 # The `known = [...]` array may wrap onto a second line.
 awk '/^known *=/{on=1} on{print} on && /\]/{exit}' "$GATES" | grep -oE '"[a-z0-9-]+"' | tr -d '"' > "$CAPS"
-[ -s "$CAPS" ] || { echo "estate-gate-table: not_run: no capability terms read from $GATES" >&2; exit 2; }
+[[ -s "$CAPS" ]] || { echo "estate-gate-table: not_run: no capability terms read from $GATES" >&2; exit 2; }
 CAT="$HERE/catalogue/capabilities.json"
 
 pass=0; fail=0
-ok() { pass=$((pass+1)); printf 'ok   %s\n' "$1"; }
-no() { fail=$((fail+1)); printf 'FAIL %s\n' "$1"; [ -n "${2:-}" ] && printf '     %s\n' "$2"; }
+ok() { local name=$1; pass=$((pass+1)); printf "ok   %s\n" "$name"; }
+no() { local name=$1 detail=${2:-}; fail=$((fail+1)); printf "FAIL %s\n" "$name"; if [[ -n "$detail" ]]; then printf "     %s\n" "$detail"; fi; }
 
 # 1. The shipped table passes.
 if out="$(bash "$CHECK" table "$TABLE" "$CAPS" "$CAT" 2>&1)"; then ok "the shipped table passes"
@@ -87,7 +87,7 @@ EOF
 expect() { # name dir expected-text
   local got
   got="$(bash "$CHECK" required "$TABLE" "$2/fx_chora.deed" "$2" 2>&1)" || { no "$1" "exit $?: $got"; return; }
-  if [ "$got" = "$3" ]; then ok "$1"; else no "$1" "got: $(tr '\n' '|' <<<"$got")"; fi
+  if [[ "$got" = "$3" ]]; then ok "$1"; else no "$1" "got: $(tr '\n' '|' <<<"$got")"; fi
 }
 # A: declares zig (no build.zig where :detect looks) and idris2; carries an
 # undeclared .agda deep in the tree and an .ipkg.
@@ -121,8 +121,8 @@ if bash "$CHECK" required "$TABLE" "$WORK/d/fx_chora.deed" "$WORK/d" >/dev/null 
   no "an unreadable repo deed fails closed"
 else
   rc=$?
-  if [ "$rc" -eq 2 ]; then ok "an unreadable repo deed fails closed (exit 2)"; else no "an unreadable repo deed fails closed" "exit $rc"; fi
+  if [[ "$rc" -eq 2 ]]; then ok "an unreadable repo deed fails closed (exit 2)"; else no "an unreadable repo deed fails closed" "exit $rc"; fi
 fi
 
 printf '\nestate-gate-table: %d passed, %d failed\n' "$pass" "$fail"
-[ "$fail" -eq 0 ]
+[[ "$fail" -eq 0 ]]
