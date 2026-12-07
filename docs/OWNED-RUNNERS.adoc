@@ -1,0 +1,215 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Owned runners: pilot design note
+:toc:
+
+Status:: pilot, this repository only. Estate-wide rollout waits for the pilot.
+
+On 2026-12-07 from about 19:11 UTC, GitHub Actions stopped starting jobs in this
+repository: ten runs stayed queued and every new run ended `startup_failure`
+(the same account's other repositories were unaffected). The cause is unknown;
+an account-level minutes or spending limit is one candidate. This note describes
+how the estate's gates can move onto runners the owner controls, and move back,
+without a commit. It supersedes in part the earlier self-hosted plan in
+https://github.com/metadatastician/standards/blob/main/.github/ISSUES/cicd-optimization/005-acceleration-opportunities.md[standards `.github/ISSUES/cicd-optimization/005-acceleration-opportunities.md`].
+That file is not edited by the pilot.
+
+== The four rulings (fixed)
+
+. *Runner host.* A VM the owner controls runs each job in a fresh rootless
+  Podman container built from a Guix-built image, with the runner's
+  `--ephemeral` flag: one job per container, then the container is destroyed.
+  The owner provisions the VM and the registration token.
+. *Fork PRs never run on owned hardware.* This repository is public. A job
+  triggered by a pull request whose head repository is not this one
+  (`pull_request` or `pull_request_target`) runs on `ubuntu-latest`, always.
+. *One variable switches every gate.* `runs-on` reads `vars.ESTATE_RUNNER`, a
+  single runner label (for example `estate-owned`, the label the owned runners
+  register with). Unset or empty means `ubuntu-latest`. The owner moves gates in
+  either direction by changing the variable. No owned label is written in any
+  workflow. GitHub never falls back by itself when a self-hosted runner is
+  offline (the job just queues), so the variable is the fallback.
+. *Scope.* This repository only.
+
+== The routing expression
+
+Written once, used identically on every eligible job (the test below compares
+the text byte-for-byte):
+
+[source]
+----
+${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
+----
+
+Semantics (`&&` and `||` return their operands, as in the GitHub expression
+language, so `a && b || c` is a conditional):
+
+[cols="3,2,2,2",options="header"]
+|===
+| Trigger | `ESTATE_RUNNER` unset | empty | `estate-owned`
+| `push` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
+| same-repository `pull_request` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
+| fork `pull_request` | `ubuntu-latest` | `ubuntu-latest` | `ubuntu-latest`
+| fork `pull_request_target` | `ubuntu-latest` | `ubuntu-latest` | `ubuntu-latest`
+| `schedule` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
+|===
+
+*One deliberate difference from the suggested shape.* The fork test is
+`head.repo.full_name != github.repository`, not `head.repo.fork`. When a fork
+has been deleted, GitHub reports `head.repo` as `null`; `.fork` is then `null`
+(falsy) and the job would have gone to the owned runner, whereas
+`null != 'owner/repo'` is true and keeps it on `ubuntu-latest`. The test covers
+this case. A PR from another repository of the same owner is also treated as a
+fork, which is the safe direction.
+
+Jobs of reusable workflows that already take a `runs-on` input (`proven.yml`,
+`rust-ci.yml`, the language gates, `advisory-autofix.yml`) are not changed: they
+use `${{ inputs.runs-on }}`, and this repository's own caller
+(`proven-self.yml`) passes the expression through `with: runs-on:`. The inputs'
+`ubuntu-24.04` defaults stay, for outside consumers. Reusable workflows with no
+such input (`ci-gate.yml`, `scorecard-reusable.yml`, `secret-scanner-reusable.yml`,
+`burble-otp-signing-canary.yml`, `main-estate-audit.yml`) carry the expression on
+their jobs. Inside a called workflow `github.event_name` and `vars` are the
+caller's, so an outside caller that has set `ESTATE_RUNNER` would be routed too
+once it takes this revision: a point for the estate rollout.
+
+*Image change.* Jobs that were pinned to `ubuntu-24.04` now fall back to
+`ubuntu-latest`, as the ruling requires. At the time of writing `ubuntu-latest`
+is 24.04, so nothing moves today, but the pin no longer holds when GitHub
+advances the label. The language gates' toolchain pins are Ubuntu 24.04 builds,
+and they keep their `ubuntu-24.04` input default.
+
+== Not routed
+
+GitHub-hosted-only jobs (a specific `macos-*` or `windows-*` image, a larger
+runner): none exist in this repository today. The test keeps an explicit
+allowlist, currently empty, and fails if an entry names a job that does not
+exist.
+
+Jobs that call a published, SHA-pinned reusable workflow, and one stamped template copy, stay as they are until
+their pin is bumped, because a `with: runs-on:` cannot be checked against the
+pinned revision and would fail the call if that revision lacks the input:
+
+* `creusot-live-canary.yml`, job `creusot` (pinned `creusot-gate.yml`)
+* `secret-scanner.yml`, job `scan` (pinned `secret-scanner-reusable.yml`)
+* `proven-lock-gate.yml`, job `proven-lock` is a stamped copy of `templates/proven-lock-gate.yml`; it needs a template change and a re-stamp, not a hand edit
+
+Both are in the test's `DEFERRED` list with the reason.
+
+== How to flip the variable
+
+Settings > Secrets and variables > Actions > Variables, repository or
+organization level (a repository variable overrides an organization one):
+
+* to move every gate to the owned runners: set `ESTATE_RUNNER` to `estate-owned`;
+* to move back (for example when the owned runner is offline, which leaves jobs
+  queued): clear the variable or delete it;
+* with `gh`: `gh variable set ESTATE_RUNNER --body estate-owned`,
+  `gh variable delete ESTATE_RUNNER`.
+
+The value applies to runs that start after the change. A run already queued on
+an offline label stays queued; cancel and re-run it.
+
+== Tools the Guix image must carry
+
+Inventoried from this repository's workflows, composite actions and the scripts
+they call. A GitHub-hosted image provides these implicitly; the owned image must
+carry them, because a job on `estate-owned` that lacks one fails where the same
+job on `ubuntu-latest` passes.
+
+[cols="2,3",options="header"]
+|===
+| Tool | Used for
+| bun 1.4.2 (pinned in `proven/pins/toolchain.tsv`) | `tests/estate-gate-table.sh`, `tests/estate-runner-routing.sh` (`Bun.YAML`)
+| jq | most gate scripts and tests
+| yq (mikefarah v4.53.3) | kyaml format check, lock tooling. Not the Python `yq`.
+| git, curl, unzip, tar, xz, sha256sum, coreutils, awk, sed, perl | checkouts, pinned-release downloads (sha256-checked), text processing
+| gh | GitHub REST access in gates (`gh api` only)
+| actionlint 1.7.7, shellcheck 0.10.0 | workflow lint; the coverage job installs both from pins
+| Go toolchain | the coverage job builds actionlint with `go install`
+| Rust: cargo, rustup (stable and the nightly pins), `cargo-deny` via `taiki-e/install-action` | `rust-ci.yml`, `advisory-autofix.yml`, the Creusot gate
+| Node.js | coverage judgement
+| gcc/cc, make, just | build steps and recipes
+| Zig (`goto-bus-stop/setup-zig`) | Zig gate and FFI scope
+| Erlang/OTP 27.3.4.19 and Elixir (`erlef/setup-beam`) | coverage oracle
+| opam, Rocq (`coqc`), Agda, Idris2, Lean/elan, TLA+, SPARK/gnatprove, Creusot | the language gates (`*-gate.yml`), which fetch and verify their own pinned toolchains at run time; the image needs only what they assume (sudo `apt-get` in the Creusot gate, network egress to the pin sources)
+| gitleaks | secret-scanner jobs
+|===
+
+Two gaps to settle before rollout, because they are not tools but
+GitHub-hosted conveniences:
+
+* `actions/checkout`, `actions/cache`, upload and download of artifacts,
+  `ossf/scorecard-action` and `actions/attest` talk to GitHub services using
+  the job token; they work on any runner that can reach GitHub, but the cache
+  and artifact services need the runner to reach GitHub's endpoints.
+* Several steps use `sudo`. In a rootless container `sudo` is not available
+  unless the image provides it and the container allows it; the Guix image
+  should either carry the packages these steps would install (and the steps
+  should skip when present) or the owner should accept running those jobs on
+  `ubuntu-latest`.
+
+This inventory is read from the repository, not from a run on the owned image;
+it must be rechecked by running the gates on a real owned runner.
+
+== Threat model
+
+Public repository, so anyone can open a pull request and can propose changes to
+workflows.
+
+* *Fork code.* A fork PR can contain any workflow or script. It never reaches
+  owned hardware: the fork guard in the routing expression sends every fork
+  `pull_request` and `pull_request_target` job to `ubuntu-latest`, whatever the
+  variable says. The test asserts this for every variable state, including a
+  deleted fork, and a negative control proves the test fails without the guard.
+* *Same-repository PRs.* Anyone with write access can push a branch and run
+  arbitrary code on the owned runner. That is the trust boundary: write access
+  equals code execution on the VM's containers.
+* *Ephemeral containers.* One job per rootless Podman container, destroyed
+  afterwards (`--ephemeral`), so a job cannot leave anything for the next.
+  Rootless Podman keeps a container escape unprivileged on the host.
+* *Secrets on the VM.* Nothing beyond the runner registration token, which is
+  consumed at registration. The VM holds no signing key or deploy credential.
+  Job secrets arrive per job from GitHub and exist only inside the container.
+* *Network.* The VM should reach only GitHub and the pinned toolchain sources,
+  and nothing on the owner's internal network.
+* *Not covered by the ruling, for the owner to decide.* The guard looks only at
+  `pull_request` and `pull_request_target`. Other triggers on this repository
+  that can be started or influenced by outsiders also take the owned runner:
+  `workflow_run` (`ci-gate-caller.yml` processes data from fork PRs) and
+  `issues` (`label-triage.yml`, `labels.yml` read attacker-chosen issue text).
+  These run default-branch code, but should the owner want them kept off owned
+  hardware the guard can be extended in one place (the expression and its test).
+* *Offline runner.* A job on a label with no online runner queues
+  indefinitely. The fallback is the variable, a manual act.
+
+== What is left for the owner
+
+. Provision the VM, rootless Podman and the Guix-built image carrying the tools
+  above.
+. Create the registration token (repository or organization scope) and register
+  ephemeral runners with the label `estate-owned`. This session cannot do it
+  (the session proxy blocks GitHub's runner API).
+. Check why Actions stopped starting jobs (billing or spending limit); this
+  pilot does not fix it, it offers a way around it.
+. Set `ESTATE_RUNNER=estate-owned`, then run the gates and compare with
+  `ubuntu-latest`.
+. Decide the `workflow_run`/`issues` question above, and bump the two pinned
+  callers when convenient.
+. Estate-wide rollout, after the pilot.
+
+== Test
+
+`bash tests/estate-runner-routing.sh` (needs bun) checks:
+
+* every `runs-on` in `.github/workflows/*.yml` is the exact expression, a
+  reusable-input pass-through, or an allowlisted job with a reason, and every
+  local call of a reusable workflow with a `runs-on` input passes the expression;
+* the expression text itself, evaluated, gives the table above for push,
+  same-repository PR, fork `pull_request`, fork `pull_request_target`,
+  deleted-fork PR and schedule, each with the variable unset, empty and
+  `estate-owned`;
+* no workflow hard-codes an owned or self-hosted label;
+* a negative control: the expression without its fork guard makes the checks fail.
+
+It runs in the `A3 check table` step of `code-hygiene-self-test.yml`, where bun
+is already installed from its pin.

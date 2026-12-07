@@ -330,7 +330,12 @@ mutant case_inconsistent   'exit 0 with an unapproved result is a pass'   '    0
 mutant case_firing         'the paths are dropped'                        'write_result unapproved "${unapproved[*]}" "${paths[@]}"' 'write_result unapproved "${unapproved[*]}"'
 
 echo "== static guards: no pull_request_target; the guard is part of CI/gate and no context of its own =="
-code() { grep -vE '^[[:space:]]*#' "$1"; }
+# The owned-runner routing expression (docs/OWNED-RUNNERS.adoc) names
+# pull_request_target to keep such jobs off owned hardware; it is not a trigger.
+# Only that exact text is removed before the search.
+# shellcheck disable=SC2016  # the ${{ is literal text to find, not an expansion
+ROUTE_EXPR=$(grep -F '  "${{ ' "$ROOT/tests/estate-runner-routing.mjs" | head -1 | sed 's/^  "//;s/";$//')
+code() { grep -vE '^[[:space:]]*#' "$1" | ROUTE_EXPR="$ROUTE_EXPR" perl -pe 'BEGIN { $e = $ENV{ROUTE_EXPR} } s/\Q$e\E//g'; }
 for f in "$ROOT"/.github/workflows/*.yml "$ROOT"/templates/*.yml; do
   code "$f" | grep -q 'pull_request_target' && bad "$(basename "$f") still uses pull_request_target"
 done

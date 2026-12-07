@@ -93,7 +93,7 @@ concurrency:
 jobs:
   governance:
     name: governance
-    runs-on: ubuntu-24.04
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
     steps:
       - &suite-coordinate
         name: Resolve the workflow revision from GitHub's job context
@@ -147,7 +147,7 @@ jobs:
 
   hygiene:
     name: hygiene
-    runs-on: ubuntu-24.04
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -171,7 +171,7 @@ jobs:
 
   manifests:
     name: manifests
-    runs-on: ubuntu-24.04
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -189,7 +189,7 @@ jobs:
 
   languages:
     name: languages
-    runs-on: ubuntu-24.04
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
     steps:
       - *suite-coordinate
       - *suite-checkout
@@ -213,7 +213,7 @@ jobs:
 
   advisory:
     name: advisory
-    runs-on: ubuntu-24.04
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
     steps:
       - id: checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

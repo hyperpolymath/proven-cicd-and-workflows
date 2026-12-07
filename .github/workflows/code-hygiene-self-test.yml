@@ -147,7 +147,7 @@
     # so a check living there could never report the very defect it tests for.
     shell-contract: {
       name: "Composite shell contract",
-      runs-on: "ubuntu-latest",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
       # The sequential mutation controls exceed five minutes on hosted runners.
       timeout-minutes: 15,
       steps: [
@@ -265,9 +265,11 @@
           # (the shellcheck pattern below), never npm: an npm install runs the
           # package's lifecycle scripts, and bun's package does not work without
           # them. The test clones standards at its own pin for the deed parser.
+          # The same step then runs the owned-runner routing test (tests/estate-runner-routing.sh),
+          # which needs the bun just put on PATH.
           # No action is added, so actions.lock is unchanged.
           name: "A3 check table",
-          run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\n",
+          run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\nbash tests/estate-runner-routing.sh\n",
         },
       ],
     },
@@ -278,7 +280,7 @@
     # runner's Go toolchain, so this job adds no `uses:` to the actions.lock closure.
     coverage-report: {
       name: "Coverage report (non-blocking)",
-      runs-on: "ubuntu-latest",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
       timeout-minutes: 20,
       continue-on-error: true,
       steps: [
@@ -315,7 +317,7 @@
     # context it reports under is unchanged.
     praxis-registry: {
       name: "SQ map against Hypatia's praxis registry",
-      runs-on: "ubuntu-latest",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
       timeout-minutes: 5,
       steps: [
         {
@@ -360,7 +362,7 @@
     },
     test: {
       name: "Gate controls",
-      runs-on: "ubuntu-latest",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
       timeout-minutes: 10,
       steps: [
         {
