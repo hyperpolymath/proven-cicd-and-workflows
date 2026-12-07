@@ -108,8 +108,9 @@ required hypatia-scan baseline baseline
 required contractiles baseline baseline
 required zig-ci zig detected
 drift detected-not-declared zig"
-# C: a file untracked by git is not evidence.
-mkrepo "$WORK/c" '"bash"' README.adoc
+# C: a file untracked by git is not evidence; and a glob's "." is literal, so
+# a tracked "buildXzig" is not "build.zig" (an unescaped "." would match it).
+mkrepo "$WORK/c" '"bash"' README.adoc buildXzig
 : > "$WORK/c/stray.agda"
 expect "an untracked file is not detected" "$WORK/c" "required governance baseline baseline
 required secret-scan baseline baseline

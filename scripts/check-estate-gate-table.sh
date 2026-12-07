@@ -126,8 +126,16 @@ required)
       if [[ "${g:i:3}" = "**/" ]]; then out+="(.*/)?"; i=$((i+2))
       elif [[ "$c" = "*" ]]; then out+="[^/]*"
       elif [[ "$c" = "?" ]]; then out+="[^/]"
-      elif [[ "$c" =~ [.+^$\(\)\[\]\{\}\|\\] ]]; then out+="\\$c"
-      else out+="$c"; fi
+      else
+        # Escape ERE metacharacters with case, not [[ =~ ]]: a bracket
+        # expression holding ] and { is read differently by different regex
+        # libraries; on GitHub's runners it was invalid, so the test was false
+        # and nothing was escaped ("build.zig" then matched "buildXzig").
+        case $c in
+          . | + | ^ | '$' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | "\\") out+="\\$c" ;;
+          *) out+="$c" ;;
+        esac
+      fi
     done
     printf '^%s$' "$out"
   }
