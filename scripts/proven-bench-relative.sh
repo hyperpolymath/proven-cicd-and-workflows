@@ -56,15 +56,18 @@ attempt() { # <rounds>: sets VERDICT RC BASE HEAD
 }
 echo "bench $name: RELATIVE mode (paired, interleaved, base vs head in this job)"
 attempt "$rounds"
+FIRST=""
 if (( RC == 4 )); then
+  FIRST=$VERDICT
   echo "::notice::bench $name Inconclusive at $rounds rounds; rerunning once with $((2 * rounds)) rounds"
   attempt $((2 * rounds))
 fi
 class=$(jq -r .class <<<"$VERDICT")
-printf '%s\n' "$VERDICT" | jq -c --arg n "$name" '{name:$n, mode:"relative", value:.median_ratio, metric:"head/base ratio"} + .' > "$out" || die "could not write the record"
-{ echo "### bench $name (relative)"; echo "median base $(jq -r .base_median <<<"$VERDICT"), head $(jq -r .head_median <<<"$VERDICT"), ratio $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT"): **$class**"; echo '```'; echo "$VERDICT"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+dirlabel="head/base ratio"; [[ ${LOWER_IS_BETTER:-true} == false ]] && dirlabel="base/head ratio (higher is better)"
+printf '%s\n' "$VERDICT" | jq -c --arg n "$name" --arg l "$dirlabel" --arg f "$FIRST" '{name:$n, mode:"relative", value:.median_ratio, metric:$l} + . + (if $f == "" then {} else {first_attempt: ($f|fromjson)} end)' > "$out" || die "could not write the record"
+{ echo "### bench $name (relative)"; echo "median base $(jq -r .base_median <<<"$VERDICT"), head $(jq -r .head_median <<<"$VERDICT"), $dirlabel $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT"): **$class**"; echo '```'; echo "$VERDICT"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 case $RC in
   0) exit 0 ;;
   4) echo "::warning::bench $name INCONCLUSIVE after rerun: median ratio $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT") (OK needs upper <= $(jq -r .ok_upper <<<"$VERDICT"), Unacceptable needs lower > $(jq -r .bad_lower <<<"$VERDICT")); base=[$BASE] head=[$HEAD]"; exit 0 ;;
-  *) echo "::error::bench $name Unacceptable: head/base median ratio $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT") lower bound > $(jq -r .bad_lower <<<"$VERDICT")"; exit 1 ;;
+  *) echo "::error::bench $name Unacceptable: $dirlabel (median) $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT") lower bound > $(jq -r .bad_lower <<<"$VERDICT")"; exit 1 ;;
 esac

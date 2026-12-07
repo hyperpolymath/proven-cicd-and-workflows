@@ -3,6 +3,16 @@
 
 == Unreleased
 
+=== Fixed: fail-open hole in the relative bench gate (follow-up to #227)
+
+* A failing base resolver wrote an empty `sha=`, so the base checkout took the event's own commit and the gate
+  compared a tree with itself (a regression could pass). The step now exits 1 and requires a 40-hex SHA.
+  Until this lands, do not bump a caller's pin to 7a0c2df.
+* Only absolute lanes publish the `proven-bench-NAME` history artifact, and the absolute history reader skips
+  relative records (their `.value` is a ratio of about 1.0, not a measurement).
+* Integer thresholds (`ok_upper = 1`) are kept; invalid `rounds`/thresholds and `bad_lower < ok_upper` are plan errors.
+* The record keeps the first attempt after an Inconclusive rerun (`first_attempt`); the ratio is labelled by direction.
+
 === Changed: bench lanes are relative (owner ruling 2026-12-07)
 
 * `proven / bench-<name>` now measures the change against its base in the same job: paired, interleaved

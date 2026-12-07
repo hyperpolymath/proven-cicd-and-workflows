@@ -72,8 +72,11 @@ reason = "vendored header only"
 # Benchmarks. Relative by default: the change is measured against its base in the same job.
 [bench.parse]
 command = "cargo run --release --bin bench-parse"   # metric "seconds" times it
-# metric = "ops_per_s"; lower_is_better = false     # or print a positive number on the last line
-# rounds = 9; ok_upper = 1.10; bad_lower = 1.25     # relative-mode defaults (rounds 5..25)
+# metric = "ops_per_s"                              # or print a positive number on the last line
+# lower_is_better = false
+# rounds = 9                                        # relative-mode defaults: rounds 9 (5..25),
+# ok_upper = 1.10                                   #   ok_upper 1.10,
+# bad_lower = 1.25                                  #   bad_lower 1.25
 # mode = "absolute"                                 # explicit opt-in to the stored baseline (see below)
 # baselining = true                                 # absolute mode only: first runs, no history passes
 ----
@@ -104,7 +107,8 @@ change against its base in the same job:
   fails the lane with the cause (for a new-branch push, only when the merge-base is also unresolvable). There is no silent fallback to the stored baseline.
 
 The job log, the step summary and the `bench-NAME.json` record carry every per-round time, both
-medians, the ratio, its CI and the verdict. `proven / verdict` still aggregates the `bench-*` jobs.
+medians, the ratio, its CI and the verdict; after an Inconclusive rerun the record also keeps the
+first attempt under `first_attempt`. Relative lanes publish no history artifact (their ratios would be read as absolute baseline samples); only `mode = "absolute"` lanes upload `proven-bench-NAME`. `proven / verdict` still aggregates the `bench-*` jobs.
 
 Each relative lane runs the command 2 x (`rounds` + 1) times (more after an Inconclusive rerun): keep
 it inside the job timeout.
