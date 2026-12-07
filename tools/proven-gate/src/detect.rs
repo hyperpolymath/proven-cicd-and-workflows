@@ -514,12 +514,21 @@ fn plan_benches(m: &Table, errors: &mut Vec<String>) -> Vec<Value> {
                 errors.push(format!("bench-invalid: [bench.{name}] needs a command"));
                 continue;
             };
+            let mode = t.get("mode").map(tstr).unwrap_or_else(|| "relative".into());
+            if mode != "relative" && mode != "absolute" {
+                errors.push(format!("bench-invalid: [bench.{name}] mode must be \"relative\" or \"absolute\", got {mode:?}"));
+                continue;
+            }
             out.push(json!({
                 "name": name,
                 "command": cmd,
                 "metric": t.get("metric").map(tstr).unwrap_or_else(|| "seconds".into()),
                 "lower_is_better": t.get("lower_is_better").and_then(T::as_bool).unwrap_or(true),
                 "baselining": t.get("baselining").and_then(T::as_bool).unwrap_or(false),
+                "mode": t.get("mode").map(tstr).unwrap_or_else(|| "relative".into()),
+                "rounds": t.get("rounds").and_then(T::as_integer).unwrap_or(9),
+                "ok_upper": t.get("ok_upper").and_then(T::as_float).unwrap_or(1.10),
+                "bad_lower": t.get("bad_lower").and_then(T::as_float).unwrap_or(1.25),
             }));
         }
     }

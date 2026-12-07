@@ -33,6 +33,7 @@ pr-verdict-fixtures
 proven-kit-run
 ci-gate-differential
 proven-bench-run
+proven-bench-relative
 ci-gate-base-evidence
 coverage-projects
 pr-readiness
