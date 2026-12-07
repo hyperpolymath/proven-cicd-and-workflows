@@ -6,7 +6,7 @@
 # Usage:
 #   check-estate-gate-table.sh table TABLE CAPABILITIES CATALOGUE
 #     Structural tests G20 to G24 and G26 of standards
-#     docs/estate-reconciliation/A3-estate-gate.adoc 13.3. CAPABILITIES is a
+#     docs/estate-reconciliation/A3-estate-gate.adoc 13.3 (v0.2.14). CAPABILITIES is a
 #     file of capability terms, one per line (today: the `known` list of
 #     standards .machine_readable/template-capability-gates.toml).
 #     CATALOGUE is catalogue/capabilities.json. A check id with no catalogue
@@ -62,6 +62,7 @@ table)
   [ -n "$rows" ] || bad "G20 the (checks) clause is empty"
   catids="$(jq -r '(.capabilities // .) | .[] | (.id // .name)' "$cat" 2>/dev/null)" || die "catalogue is not JSON: $cat"
   inline="governance secret-scan hypatia-scan"   # A3 5.3 inline-job rows
+  timed_github="$inline workflow-integrity"     # A3 v0.2.14 G24 (E14)
   declare -A seen=()
   n=0
   while IFS= read -r r; do
@@ -93,8 +94,8 @@ table)
     # G24: timeouts.
     if [ -n "$to" ]; then
       [ "$(jq -r '.kinds.timeout' <<<"$r")" = integer ] || bad "row $n ($id): :timeout is not an integer"
-      if [ "$ro" = github ] && [[ " $inline " != *" $id "* ]]; then
-        bad "G24 row $n ($id): a github row other than the inline-job rows has :timeout"
+      if [ "$ro" = github ] && [[ " $timed_github " != *" $id "* ]]; then
+        bad "G24 row $n ($id): a github row other than the inline-job rows and workflow-integrity has :timeout"
       fi
     elif [ "$ro" = owned ] || [ "$ro" = either ] || [[ " $inline " == *" $id "* ]]; then
       printf 'REPORT G24 default-timeout %s 900\n' "$id"

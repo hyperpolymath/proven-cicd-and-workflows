@@ -14,9 +14,8 @@
 ;;     itself carries none. Check ids are the catalogue's (catalogue/
 ;;     capabilities.json): agda, idris2-abi.
 ;;   * zig: A3 5.3 (`zig-ci`, a repo-local workflow; no catalogue home).
-;; workflow-integrity has no :timeout here although A3 5.6.5 gives it 300:
-;; A3 test G24 rejects :timeout on a github row other than the three
-;; inline-job rows. The two disagree; reported for the owner to settle.
+;; workflow-integrity carries :timeout 300 (A3 5.6.5); A3 v0.2.14 test G24
+;; admits it (decision E14, owner ruling 2026-12-07; standards#1782).
 ;; A capability is declared by a repo's (rsr-profile :capabilities) (owner
 ;; ruling 2026-12-07; A7 J39 keeps that clause) or detected by :detect (G4).
 ;;
@@ -32,7 +31,7 @@
     (check :id "hypatia-scan" :when baseline :obligation required :runs-on github :timeout 900 :rule "check/hypatia-scan")
     (check :id "codeql" :when baseline :obligation advisory :runs-on github :rule "check/codeql")
     (check :id "contractiles" :when baseline :obligation required :runs-on github :rule "check/contractiles")
-    (check :id "workflow-integrity" :when baseline :obligation advisory :runs-on github :rule "check/workflow-integrity")
+    (check :id "workflow-integrity" :when baseline :obligation advisory :runs-on github :timeout 300 :rule "check/workflow-integrity")
     (check :id "agda" :when agda :obligation required :runs-on github
            :detect ("**/*.agda") :rule "check/agda")
     (check :id "idris2-abi" :when idris2 :obligation required :runs-on github

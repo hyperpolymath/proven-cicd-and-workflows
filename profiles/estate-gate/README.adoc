@@ -20,7 +20,7 @@ aggregate, publisher or caller, and no ruleset requires `estate-gate`.
 | `governance`, `secret-scan`, `hypatia-scan` | baseline | required | A3 5.3 (inline-job rows, 900 s)
 | `codeql` | baseline | advisory | A3 5.3, E5
 | `contractiles` | baseline | required | A3 5.3, E12
-| `workflow-integrity` | baseline | advisory | A3 5.6.5 (no `:timeout`: see below)
+| `workflow-integrity` | baseline | advisory | A3 5.6.5 (300 s; G24 admits it since A3 v0.2.14, E14)
 | `agda` | `agda` | required | owner ruling 2026-12-07, per-prover rows
 | `idris2-abi` | `idris2` | required | owner ruling 2026-12-07, per-prover rows
 | `zig-ci` | `zig` | required | A3 5.3
@@ -38,14 +38,11 @@ a row's `:detect` globs over the files git tracks (A3 section 6, law G4).
 STANDARDS_DIR=/path/to/standards bash tests/estate-gate-table.sh
 ----
 
-`scripts/check-estate-gate-table.sh table` runs A3 tests G20 to G24 and G26.
+`scripts/check-estate-gate-table.sh table` runs A3 (v0.2.14) tests G20 to G24 and G26.
 `scripts/check-estate-gate-table.sh required TABLE REPO_DEED REPO_ROOT` prints
 a repository's required set and any detected-but-undeclared capability.
 
 == Open points for the owner
 
-* A3 5.6.5 gives `workflow-integrity` `:timeout 300`; A3 test G24 rejects
-  `:timeout` on a `github` row other than the three inline-job rows. The
-  table follows G24 until A3 settles it.
 * Six checks have no catalogue home (G22 reports them): `governance`,
   `hypatia-scan`, `codeql`, `contractiles`, `workflow-integrity`, `zig-ci` (A3 E4).
