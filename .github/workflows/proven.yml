@@ -259,10 +259,10 @@ jobs:
         if: matrix.mode != 'absolute'
         env:
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event_name == 'push' && github.event.before || '' }}
-        run: |
-          [[ $BASE_SHA =~ ^[0-9a-f]{40}$ && $BASE_SHA != 0000000000000000000000000000000000000000 ]] \
-            || { echo "::error::bench ${{ matrix.name }}: no base commit for this '${{ github.event_name }}' event (got '${BASE_SHA}'); relative mode cannot compare, and does not fall back to the absolute baseline"; exit 1; }
-          echo "sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
+          BENCH_NAME: ${{ matrix.name }}
+        run: echo "sha=$(bash "$SUITE/scripts/proven-bench-base.sh")" >> "$GITHUB_OUTPUT"
       - name: Check out the base into a separate directory
         if: matrix.mode != 'absolute'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

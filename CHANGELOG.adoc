@@ -9,6 +9,7 @@
   base/head runs, gated on the median head/base ratio and a fixed-seed bootstrap 95% CI
   (OK: upper <= 1.10; Unacceptable: lower > 1.25; otherwise Inconclusive: rerun once with 2N rounds, then a
   named warning). See `docs/PROVEN-ADOPTION.adoc` section 2.
+* A new-branch push (`before` empty or all zeros) resolves its base as `git merge-base origin/<default branch> HEAD` (bounded-depth fetch, `scripts/proven-bench-base.sh`); only an unresolvable merge-base fails, naming the cause.
 * Fail closed: a missing or empty base, or a failing `BENCH_COMMAND` on either side, fails the lane. No
   silent fallback to a stored baseline.
 * The stored-baseline gate is retained only behind explicit `mode = "absolute"` in `[bench.NAME]`; its output

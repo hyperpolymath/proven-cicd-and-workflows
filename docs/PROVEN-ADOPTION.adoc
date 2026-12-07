@@ -89,7 +89,7 @@ compares different runners and goes stale (rsr-template-repo `bench-root_shape`:
 baseline 0.8747 s, CI 13.5 to 18.4 s on unchanged code), so the lane measures the
 change against its base in the same job:
 
-. The base (a PR's base commit; `merge_group.base_sha`; the previous commit, `before`, for a push)
+. The base (a PR's base commit; `merge_group.base_sha`; the previous commit, `before`, for a push; for the first push of a new branch, where `before` is empty or all zeros, the merge-base with the default branch)
   and the head are checked out into separate directories; `BENCH_COMMAND` runs in each.
 . After one discarded warm-up per side it runs interleaved, base, head, base, head, ... for `rounds`
   rounds (default 9, 5 to 25), so runner drift cancels.
@@ -101,7 +101,7 @@ change against its base in the same job:
   2 x `rounds`; if it is still Inconclusive it passes with a `::warning::` that names the base and head
   times, the ratio and the CI, and the record says `Inconclusive`. It is never a silent pass.
 . Fail closed: no base commit, an empty base checkout, or `BENCH_COMMAND` failing on either side
-  fails the lane with the cause. There is no silent fallback to the stored baseline.
+  fails the lane with the cause (for a new-branch push, only when the merge-base is also unresolvable). There is no silent fallback to the stored baseline.
 
 The job log, the step summary and the `bench-NAME.json` record carry every per-round time, both
 medians, the ratio, its CI and the verdict. `proven / verdict` still aggregates the `bench-*` jobs.
