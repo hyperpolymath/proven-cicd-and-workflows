@@ -69,11 +69,16 @@ elixir = "elixir-orchestration"
 [languages.ignore.c]
 reason = "vendored header only"
 
-# Benchmarks. Baseline = mean of the last 10 runs on main.
+# Benchmarks. Relative by default: the change is measured against its base in the same job.
 [bench.parse]
 command = "cargo run --release --bin bench-parse"   # metric "seconds" times it
-# metric = "ops_per_s"; lower_is_better = false     # or print a number on the last line
-baselining = true                         # first runs only: no history passes, with a record
+# metric = "ops_per_s"                              # or print a positive number on the last line
+# lower_is_better = false
+# rounds = 9                                        # relative-mode defaults: rounds 9 (5..25),
+# ok_upper = 1.10                                   #   ok_upper 1.10,
+# bad_lower = 1.25                                  #   bad_lower 1.25
+# mode = "absolute"                                 # explicit opt-in to the stored baseline (see below)
+# baselining = true                                 # absolute mode only: first runs, no history passes
 ----
 
 Fail-closed rules (ER-A8): no manifest, a wrong schema, an unparseable
@@ -82,21 +87,41 @@ with no command and no N/A reason and no unexpired waiver, an empty reason, a
 test run that executed zero tests, and any skipped or cancelled job all fail
 `proven / verdict`.
 
-Bench classes are judged against a tolerance T: Unacceptable (more than 2.5 x T
-worse than baseline) blocks; Acceptable (T to 2.5 x T worse) fails until a
-reviewer applies the `bench-approved` label; Ordinary (within T) and
-Extraordinary (better by more than T) pass. T = max(20%, 3 x spread), where the
-spread is the coefficient of variation of the last 10 main samples (below 3
-samples there is no spread and T is 20%, so the band is the old 20 / 50). Three
-sigma because a shared runner swings by more than a fixed 20% (rsr-template
-main read +0.12% and +21.41% on unrelated commits a minute apart) and three
-sigma keeps a false alarm on pure noise near 0.3% a run. A baseline whose T
-would exceed 35% is `TooNoisy`: no verdict, the bench fails closed, and the
-cap guarantees that a 2x slowdown is Unacceptable whenever a verdict is given.
-Each measurement is the MEDIAN of `BENCH_RUNS` timed runs (default 5, from 5 to
-25) after one discarded warm-up run, so the bench command runs `BENCH_RUNS` + 1
-times per job: keep it short enough for the job timeout. With no history and
-`baselining` unset the bench fails.
+Bench lanes are RELATIVE by default (`mode = "relative"`). A stored absolute baseline
+compares different runners and goes stale (rsr-template-repo `bench-root_shape`:
+baseline 0.8747 s, CI 13.5 to 18.4 s on unchanged code), so the lane measures the
+change against its base in the same job:
+
+. The base (a PR's base commit; `merge_group.base_sha`; the previous commit, `before`, for a push; for the first push of a new branch, where `before` is empty or all zeros, the merge-base with the default branch)
+  and the head are checked out into separate directories; `BENCH_COMMAND` runs in each.
+. After one discarded warm-up per side it runs interleaved, base, head, base, head, ... for `rounds`
+  rounds (default 9, 5 to 25), so runner drift cancels.
+. The statistic is the per-round ratio (head/base; base/head when `lower_is_better = false`). The
+  gate uses the median ratio and a 95% percentile-bootstrap CI of that median with a FIXED seed
+  (`proven-gate bench-compare`), so the same samples always give the same verdict.
+. OK when the CI upper bound is at most `ok_upper` (default 1.10). Unacceptable (blocks) when the CI
+  lower bound exceeds `bad_lower` (default 1.25). Otherwise Inconclusive: the lane reruns once with
+  2 x `rounds`; if it is still Inconclusive it passes with a `::warning::` that names the base and head
+  times, the ratio and the CI, and the record says `Inconclusive`. It is never a silent pass.
+. Fail closed: no base commit, an empty base checkout, or `BENCH_COMMAND` failing on either side
+  fails the lane with the cause (for a new-branch push, only when the merge-base is also unresolvable). There is no silent fallback to the stored baseline.
+
+The job log, the step summary and the `bench-NAME.json` record carry every per-round time, both
+medians, the ratio, its CI and the verdict; after an Inconclusive rerun the record also keeps the
+first attempt under `first_attempt`. Relative lanes publish no history artifact (their ratios would be read as absolute baseline samples); only `mode = "absolute"` lanes upload `proven-bench-NAME`. `proven / verdict` still aggregates the `bench-*` jobs.
+
+Each relative lane runs the command 2 x (`rounds` + 1) times (more after an Inconclusive rerun): keep
+it inside the job timeout.
+
+ABSOLUTE mode (`mode = "absolute"`, explicit opt-in only, labelled `ABSOLUTE mode` in the output)
+keeps the previous behaviour: classes are judged against a tolerance T. Unacceptable (more than 2.5 x
+T worse than the mean of the last 10 main runs) blocks; Acceptable (T to 2.5 x T) fails until a
+reviewer applies the `bench-approved` label; Ordinary and Extraordinary pass. T = max(20%, 3 x
+spread), spread being the coefficient of variation of the last 10 main samples; a baseline whose T
+would exceed 35% is `TooNoisy` and fails closed. Each measurement is the median of `BENCH_RUNS`
+(5 to 25) timed runs after one warm-up. With no history and `baselining` unset the bench fails.
+Use it only where a stored absolute number is the point (a fixed benchmark machine); on shared
+runners it is not comparable across runs.
 
 == 3. Required check names (org ruleset)
 
