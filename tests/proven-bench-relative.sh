@@ -96,6 +96,31 @@ bb "$work/c2" BASE_SHA=0000000000000000000000000000000000000000 DEFAULT_BRANCH=m
 [[ $RC == 1 && $ERR == *"no merge-base"* ]] && ok 'histories with no merge-base (unresolvable) FAIL with the cause' || no "nomb: rc=$RC $ERR"
 bb "$work/c" BASE_SHA=zzz DEFAULT_BRANCH=nosuch GITHUB_SHA=$headsha;  [[ $RC == 1 ]] && ok 'a malformed base is not trusted (falls to the merge-base path, which fails here)' || no "malformed: $OUT"
 
+echo "review-driven controls:"
+# the workflow must not swallow a failing base resolver (echo "sha=$(cmd)" writes an empty sha and compares a tree with itself)
+wf="$root/.github/workflows/proven.yml"
+! grep -qF 'echo "sha=$(' "$wf" && grep -qF 'proven-bench-base.sh") || exit 1' "$wf" && grep -qF '[[ $sha =~ ^[0-9a-f]{40}$ ]]' "$wf" \
+  && ok 'the workflow fails the lane when the base resolver fails or prints no SHA (no empty-ref checkout)' || no 'workflow swallows a failing base resolver'
+# a resolver failure under the same shell the workflow uses yields a nonzero step, not an empty sha
+r=$(bash -e -o pipefail -c 'sha=$(bash "$1") || exit 1; echo "sha=$sha"' _ "$root/scripts/proven-bench-base.sh" 2>/dev/null </dev/null); rc=$?
+[[ $rc == 1 && -z $r ]] && ok 'with no base and no default branch the resolver step exits 1 and writes nothing' || no "resolver step: rc=$rc out=$r"
+# relative records must never be read as absolute baseline history
+grep -qF "if: matrix.mode == 'absolute' && github.ref" "$wf" && ok 'the history artifact is uploaded only by absolute lanes' || no 'relative lanes still upload proven-bench-NAME'
+expr=$(sed -n "s/.*v=\$(jq -r '\([^']*\)' .*/\1/p" "$root/scripts/proven-bench-run.sh" | head -1)
+[[ -n $expr ]] && [[ $(printf '%s' '{"name":"x","mode":"relative","value":1.02}' | jq -r "$expr") == "" && $(printf '%s' '{"name":"x","value":0.87,"runs":5}' | jq -r "$expr") == "0.87" ]] \
+  && ok 'the absolute history reader skips relative records and keeps absolute ones' || no "history reader expr: '$expr'"
+# the planner keeps integer thresholds and rejects invalid settings instead of defaulting
+pd=$(mktemp -d -p "$work"); printf 'schema = "proven/manifest/v1"\n[bench.a]\ncommand="true"\nok_upper=1\nbad_lower=2\n[bench.b]\ncommand="true"\nrounds=3\n[bench.c]\ncommand="true"\nok_upper="x"\n[bench.d]\ncommand="true"\nok_upper=1.3\nbad_lower=1.2\n[bench.e]\ncommand="true"\n' > "$pd/.proven.toml"
+pl=$("$gate" detect "$pd" 2>/dev/null)
+[[ $(jq -r '.benches[]|select(.name=="a")|"\(.ok_upper) \(.bad_lower)"' <<<"$pl") == "1.0 2.0" ]] && ok 'integer thresholds (ok_upper = 1, bad_lower = 2) are preserved, not replaced by the defaults' || no "integer thresholds: $pl"
+[[ $(jq -r '.errors|map(select(test("bench.b.*rounds")))|length' <<<"$pl") == 1 && $(jq -r '.errors|map(select(test("bench.c.*ok_upper")))|length' <<<"$pl") == 1 && $(jq -r '.errors|map(select(test("bench.d.*bad_lower")))|length' <<<"$pl") == 1 && $(jq -r '[.benches[].name]|join(",")' <<<"$pl") == "a,e" ]] \
+  && ok 'invalid rounds, a non-numeric threshold and bad_lower < ok_upper are plan errors (the bench is dropped, never defaulted)' || no "invalid settings: $pl"
+# the record keeps BOTH attempts after an Inconclusive rerun, and the label follows the direction
+run fa "$work/base" "$work/mid0" "$CMD" 5 PROVEN_GATE="$work/stubgate"
+jq -e '.class=="Inconclusive" and .first_attempt.class=="Inconclusive" and .metric=="head/base ratio"' <<<"$REC" >/dev/null 2>&1 && ok 'the record keeps the first attempt (first_attempt) next to the rerun, and labels the ratio head/base' || no "record: $REC"
+run hb "$work/base" "$work/same" 'echo 100' 5 BENCH_METRIC=number LOWER_IS_BETTER=false
+jq -e '.metric=="base/head ratio (higher is better)"' <<<"$REC" >/dev/null 2>&1 && ok 'higher-is-better records are labelled base/head, not head/base' || no "label: $REC"
+
 echo "control: the harness observes a failure"
 "$gate" bench-compare --base 1,1,1 --head 2,2 >/dev/null 2>&1; [[ $? == 2 ]] && ok 'control: mismatched round counts are rejected (exit 2)' || no 'control rc'
 ( exit 1 ); [[ $? == 1 ]] && ok 'control: a nonzero status is observed as a failure (the harness can see red)' || no 'control'
