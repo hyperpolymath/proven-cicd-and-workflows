@@ -295,7 +295,11 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: bash "$SUITE/scripts/proven-bench-run.sh"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
+        # Only absolute lanes publish history: a relative record's value is a head/base ratio (about 1.0), and the absolute
+        # path reads every proven-bench-NAME artifact's .value as a baseline sample. (A distinct name would still collide
+        # with a bench that is itself called relative-NAME, so relative lanes publish nothing; their record is in the log
+        # and the step summary.)
+        if: matrix.mode == 'absolute' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && github.event_name != 'pull_request'
         with:
           name: proven-bench-${{ matrix.name }}
           path: ${{ runner.temp }}/bench-${{ matrix.name }}.json

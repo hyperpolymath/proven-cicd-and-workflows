@@ -53,7 +53,7 @@ elif [[ -n ${GH_TOKEN:-} ]]; then
   for id in $list; do
     d=$(mktemp -d)
     if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$d/a.zip" 2>/dev/null && unzip -qo "$d/a.zip" -d "$d"; then
-      v=$(jq -r '.value // empty' "$d"/*.json 2>/dev/null | head -n1); [[ -n $v ]] && hist+="${hist:+,}$v"
+      v=$(jq -r 'select(.mode != "relative") | .value // empty' "$d"/*.json 2>/dev/null | head -n1); [[ -n $v ]] && hist+="${hist:+,}$v"
     fi
   done
 fi

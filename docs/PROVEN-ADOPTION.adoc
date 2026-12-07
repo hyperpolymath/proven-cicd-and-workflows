@@ -108,7 +108,7 @@ change against its base in the same job:
 
 The job log, the step summary and the `bench-NAME.json` record carry every per-round time, both
 medians, the ratio, its CI and the verdict; after an Inconclusive rerun the record also keeps the
-first attempt under `first_attempt`. `proven / verdict` still aggregates the `bench-*` jobs.
+first attempt under `first_attempt`. Relative lanes publish no history artifact (their ratios would be read as absolute baseline samples); only `mode = "absolute"` lanes upload `proven-bench-NAME`. `proven / verdict` still aggregates the `bench-*` jobs.
 
 Each relative lane runs the command 2 x (`rounds` + 1) times (more after an Inconclusive rerun): keep
 it inside the job timeout.

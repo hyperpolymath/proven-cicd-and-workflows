@@ -104,6 +104,11 @@ wf="$root/.github/workflows/proven.yml"
 # a resolver failure under the same shell the workflow uses yields a nonzero step, not an empty sha
 r=$(bash -e -o pipefail -c 'sha=$(bash "$1") || exit 1; echo "sha=$sha"' _ "$root/scripts/proven-bench-base.sh" 2>/dev/null </dev/null); rc=$?
 [[ $rc == 1 && -z $r ]] && ok 'with no base and no default branch the resolver step exits 1 and writes nothing' || no "resolver step: rc=$rc out=$r"
+# relative records must never be read as absolute baseline history
+grep -qF "if: matrix.mode == 'absolute' && github.ref" "$wf" && ok 'the history artifact is uploaded only by absolute lanes' || no 'relative lanes still upload proven-bench-NAME'
+expr=$(sed -n "s/.*v=\$(jq -r '\([^']*\)' .*/\1/p" "$root/scripts/proven-bench-run.sh" | head -1)
+[[ -n $expr ]] && [[ $(printf '%s' '{"name":"x","mode":"relative","value":1.02}' | jq -r "$expr") == "" && $(printf '%s' '{"name":"x","value":0.87,"runs":5}' | jq -r "$expr") == "0.87" ]] \
+  && ok 'the absolute history reader skips relative records and keeps absolute ones' || no "history reader expr: '$expr'"
 # the planner keeps integer thresholds and rejects invalid settings instead of defaulting
 pd=$(mktemp -d -p "$work"); printf 'schema = "proven/manifest/v1"\n[bench.a]\ncommand="true"\nok_upper=1\nbad_lower=2\n[bench.b]\ncommand="true"\nrounds=3\n[bench.c]\ncommand="true"\nok_upper="x"\n[bench.d]\ncommand="true"\nok_upper=1.3\nbad_lower=1.2\n[bench.e]\ncommand="true"\n' > "$pd/.proven.toml"
 pl=$("$gate" detect "$pd" 2>/dev/null)
