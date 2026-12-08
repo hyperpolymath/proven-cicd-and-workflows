@@ -75,12 +75,12 @@ on:
         required: false
         default: 180
       wait_minutes:
-        description: pull_request only. Maximum 50 minutes (reserves 10 minutes of the job timeout). How long to keep polling while a required check has not reported or a run is still active, before failing. Ignored on every other event.
+        description: pull_request and merge_group. Maximum 50 minutes (reserves 10 minutes of the job timeout). How long to keep polling while a required check has not reported or a run is still active, before failing. Ignored on every other event.
         type: number
         required: false
         default: 30
       poll_seconds:
-        description: pull_request only. Seconds between polls.
+        description: pull_request and merge_group. Seconds between polls.
         type: number
         required: false
         default: 20
@@ -103,7 +103,7 @@ jobs:
     runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 60
     concurrency:
-      group: ci-gate|${{ github.repository }}|${{ inputs.context }}|${{ github.event_name == 'pull_request' && 'pr' || 'run' }}|${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.run_id }}
+      group: ci-gate|${{ github.repository }}|${{ inputs.context }}|${{ github.event_name == 'pull_request' && 'pr' || 'run' }}|${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.run_id }}
       cancel-in-progress: true
     permissions:
       statuses: write
@@ -116,7 +116,12 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       # A re-run start (workflow_run `in_progress`): the gate only writes a pending and evaluates nothing.
       RERUN_ONLY: ${{ github.event_name == 'workflow_run' && github.event.action == 'in_progress' }}
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+      EVENT_SHA: ${{ github.sha }}
+      QUEUE_ACTION: ${{ github.event.action }}
+      QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+      QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       PR_NUMBER: ${{ github.event.pull_request.number }}
       REPO: ${{ github.repository }}
       CONTEXT: ${{ inputs.context }}
@@ -128,16 +133,21 @@ jobs:
       SERVER_URL: ${{ github.server_url }}
       RUN_ID: ${{ github.run_id }}
     steps:
-      - name: Refuse anything but a workflow_run, schedule or workflow_dispatch event
+      - name: Refuse anything but a workflow_run, pull_request, merge_group, schedule or workflow_dispatch event
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
-            workflow_run | pull_request | schedule | workflow_dispatch) ;;
-            *) echo "::error::ci-gate runs only on workflow_run, pull_request, schedule and workflow_dispatch (got '$EVENT_NAME'); NO VERDICT WAS PRODUCED"; exit 1 ;;
+            workflow_run | pull_request | merge_group | schedule | workflow_dispatch) ;;
+            *) echo "::error::ci-gate runs only on workflow_run, pull_request, merge_group, schedule and workflow_dispatch (got '$EVENT_NAME'); NO VERDICT WAS PRODUCED"; exit 1 ;;
           esac
-          if [[ "$EVENT_NAME" == workflow_run || "$EVENT_NAME" == pull_request ]]; then
+          if [[ "$EVENT_NAME" == workflow_run || "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
             [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] \
               || { echo "::error::workflow_run head sha is not a 40-hex commit; NO VERDICT WAS PRODUCED"; exit 1; }
+          fi
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            [[ "$QUEUE_ACTION" == checks_requested && "$HEAD_SHA" == "$EVENT_SHA" && "$QUEUE_HEAD_REF" == refs/heads/gh-readonly-queue/*
+               && -n "$DEFAULT_BRANCH" && "$QUEUE_BASE_REF" == "refs/heads/$DEFAULT_BRANCH" ]] \
+              || { echo "::error::merge-group identity is not bound to this repository's default-branch queue; NO VERDICT WAS PRODUCED"; exit 1; }
           fi
           [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${REPO#*/}" != . && "${REPO#*/}" != .. ]] \
             || { echo "::error::repository name is not an owner/name coordinate"; exit 1; }
@@ -155,7 +165,7 @@ jobs:
           [[ "$QUIET_SECONDS" =~ ^[0-9]+$ && ${#QUIET_SECONDS} -le 3 ]] && ((10#$QUIET_SECONDS <= 120)) \
             || { echo "::error::quiet_seconds must be an integer from 0 to 120"; exit 1; }
           # Reserve ten minutes of the 60-minute job for setup and final publication.
-          if [[ "$EVENT_NAME" == pull_request ]]; then
+          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
             [[ ${#WAIT_MINUTES} -le 2 ]] && ((10#$WAIT_MINUTES <= 50)) \
               || { echo "::error::wait_minutes must be at most 50 to fit the job timeout"; exit 1; }
           fi
@@ -552,13 +562,14 @@ jobs:
           set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_run ]]; then
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=0 bash "$suite/scripts/ci-gate-publish.sh"
-          elif [[ "$EVENT_NAME" == pull_request ]]; then
-            # pull_request path: wait (bounded) for the required checks to report. When the default branch already
+          elif [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
+            # pull_request or merge_group path: wait (bounded) for the required checks to report. When the default branch already
             # has the event-driven evaluator (workflow_run completed + the sweep), a wait that runs out while runs are
             # merely still ACTIVE hands over as `pending` instead of failing: slow is not red. HANDOFF=0 (bootstrap,
             # or any doubt) keeps `gave up after N min`. The decision reads the DEFAULT BRANCH, never the pull request, and
             # requires the CI/gate STATUS to be a required check there (else the job's green could merge before the verdict).
             HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" CONTEXT="$CONTEXT" bash "$suite/scripts/ci-gate-handoff.sh") || HANDOFF=0
+            [[ $EVENT_NAME != merge_group ]] || HANDOFF=0
             [[ $HANDOFF == 1 ]] || HANDOFF=0   # anything but an explicit 1 keeps the bounded wait (red, never a silent green)
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=$((WAIT_MINUTES * 60)) HANDOFF="$HANDOFF" \
               bash "$suite/scripts/ci-gate-publish.sh"
@@ -572,7 +583,11 @@ jobs:
         run: |
           set -uo pipefail
           ctx_re='^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$'
-          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] || exit 0
+          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request || $EVENT_NAME == merge_group ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] || exit 0
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            [[ "$QUEUE_ACTION" == checks_requested && "$HEAD_SHA" == "$EVENT_SHA" && "$QUEUE_HEAD_REF" == refs/heads/gh-readonly-queue/*
+               && -n "$DEFAULT_BRANCH" && "$QUEUE_BASE_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
+          fi
           [[ -f ${CI_GATE_STATUS_LIB:-} ]] || { echo "::warning::the status writer was not written; no failure status"; exit 0; }
           # shellcheck source=/dev/null
           source "$CI_GATE_STATUS_LIB"

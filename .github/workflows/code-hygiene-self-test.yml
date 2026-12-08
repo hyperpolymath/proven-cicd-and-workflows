@@ -233,7 +233,7 @@
           # The interim CI/gate: the pure verdict (a required check that never
           # reported is a failure, never a pass), the profile validator, the
           # shipped profiles, and static guards on the reusable and its caller.
-          run: "bash tests/ci-gate.sh",
+          run: "bash tests/ci-gate.sh && bash tests/ci-gate-merge-group.sh",
         },
         {
           # The gate's REST layer: conditional reads (ETag, 304), pagination and its cap,

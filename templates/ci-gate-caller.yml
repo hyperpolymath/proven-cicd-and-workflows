@@ -6,6 +6,8 @@ name: CI gate
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   workflow_run: # zizmor: ignore[dangerous-triggers] the gate never checks out or runs pull request code
     workflows: ["**", "!CI gate"]
     types: [completed, in_progress]
