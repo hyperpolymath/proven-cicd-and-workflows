@@ -8,7 +8,10 @@
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
   `completed` plus the `schedule` sweep; `scripts/ci-gate-handoff.sh`), a wait that runs out while runs are still
   active publishes `pending` (still running; re-evaluated when each run completes) and exits 0; the default-branch
-  evaluator writes the verdict when the runs conclude. Without that evaluator (bootstrap, or any doubt) the bounded
+  evaluator writes the verdict when the runs conclude. The hand-off also requires proof that a pending status blocks the
+  merge: the `CI/gate` status must be a required check of the default branch (rulesets and classic protection);
+  if only the gate-pr check run is required, or the required checks cannot be read, the old bounded wait stays.
+  New `scripts/ci-gate-handoff-audit.sh` lists, per onboarded consumer, which conditions hold. Without that evaluator (bootstrap, or any doubt) the bounded
   wait and `gave up after N min` are unchanged.
 * Unchanged and tested: a red or cancelled required job fails at once; a missing run fails with `never reported`; the
   tamper guard still fails an unapproved gate-file change before any pending or success.
