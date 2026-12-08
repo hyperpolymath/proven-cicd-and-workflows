@@ -821,6 +821,14 @@ reset; mut_wr ". + [r(15;\"Estate Rules\";5;\"pull_request\";\"in_progress\";\"2
 NOW=$((T0 + 181 * 60)); expect "a run that STARTED but outlives the bound is 'timed out', not 'stalled'" failure 1 "timed out after 180 min: Estate Rules"
 NOW=$NOW_SAVED
 
+# Every suite script the reusable (or a script it runs) invokes must be on the fetch list: the job runs from a bare
+# directory holding ONLY what the "Read the profile and the verdict scripts" step fetched. A script that is invoked
+# but not fetched fails the whole gate with exit 127 (it did, on the pull request that added ci-gate-handoff.sh).
+invoked=$( { grep -ohE '\$\{?(suite|SUITE)\}?/scripts/[A-Za-z0-9._-]+\.(sh|mjs)' "$WORKFLOW" "$ROOT/scripts/ci-gate-publish.sh" "$ROOT/scripts/ci-gate-sweep.sh" "$ROOT/scripts/ci-gate-tamper-status.sh" "$ROOT/scripts/ci-gate-base-evidence.sh" | sed -E 's#^.*/scripts/#scripts/#'; } | sort -u)
+missing_fetch=''
+for sc in $invoked; do grep -qE "^[[:space:]]+fetch $sc\$" "$WORKFLOW" || missing_fetch+=" $sc"; done
+chk "every suite script invoked by the reusable or its scripts is fetched into the bare suite directory (missing:${missing_fetch:- none})" "${missing_fetch:- none}" " none"
+[[ -n $invoked ]] && ok "the check saw $(wc -w <<<"$invoked") invoked suite scripts (it is not vacuous)" || bad "the fetch-list check found no invoked scripts"
 echo "== ci-gate-handoff.sh: the hand-off exists only when the DEFAULT BRANCH has the event-driven caller =="
 HOD="$WORK/handoff"; mkdir -p "$HOD/bin"
 cat > "$HOD/bin/gh" <<'GHH'
@@ -866,7 +874,7 @@ echo "-- the real callers of this suite are hand-off eligible; the workflow wire
 for f in .github/workflows/ci-gate-caller.yml templates/ci-gate-caller.yml; do
   ho "$ROOT/$f"; chk "$f: workflow_run completed + schedule: hand-off allowed" "$HOOUT" 1
 done
-grep -q 'HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" bash "$suite/scripts/ci-gate-handoff.sh")' "$WORKFLOW" \
+grep -q 'HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" bash "$suite/scripts/ci-gate-handoff.sh") || HANDOFF=0' "$WORKFLOW" \
   && grep -q 'WAIT_SECONDS=$((WAIT_MINUTES \* 60)) HANDOFF="$HANDOFF"' "$WORKFLOW" && ok "ci-gate.yml computes HANDOFF from the default branch and passes it to the publisher (pull_request path)" || bad "ci-gate.yml does not wire HANDOFF"
 grep -n 'WAIT_SECONDS=0 bash' "$WORKFLOW" | grep -q HANDOFF && bad "a non-pull_request invocation carries HANDOFF" || ok "the workflow_run invocation (WAIT_SECONDS=0) carries no HANDOFF"
 

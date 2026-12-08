@@ -519,6 +519,7 @@ jobs:
           fetch scripts/ci-gate-base-evidence.sh
           fetch scripts/ci-gate-tamper-guard.sh
           fetch scripts/ci-gate-tamper-status.sh
+          fetch scripts/ci-gate-handoff.sh
           fetch profiles/ci-gate/validate.jq
           fetch profiles/ci-gate/select-runs.jq
           fetch profiles/ci-gate/join-checks.jq
@@ -556,7 +557,8 @@ jobs:
             # has the event-driven evaluator (workflow_run completed + the sweep), a wait that runs out while runs are
             # merely still ACTIVE hands over as `pending` instead of failing: slow is not red. HANDOFF=0 (bootstrap,
             # or any doubt) keeps `gave up after N min`. The decision reads the DEFAULT BRANCH, never the pull request.
-            HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" bash "$suite/scripts/ci-gate-handoff.sh")
+            HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" bash "$suite/scripts/ci-gate-handoff.sh") || HANDOFF=0
+            [[ $HANDOFF == 1 ]] || HANDOFF=0   # anything but an explicit 1 keeps the bounded wait (red, never a silent green)
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=$((WAIT_MINUTES * 60)) HANDOFF="$HANDOFF" \
               bash "$suite/scripts/ci-gate-publish.sh"
           else
