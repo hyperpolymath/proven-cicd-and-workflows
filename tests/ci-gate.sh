@@ -769,6 +769,188 @@ pubreset; for i in $(seq 1 10); do snap "$i" "map(.updated_at = \"t$i\")"; done
 snap 11 "$DONE"; publish "${WAITENV[@]}"
 chk "PR can settle successfully after five moving rounds" "$(post_n 1 | cut -f1)/$RC/$CALLS" "success/0/13"
 
+echo "== event-driven hand-off: a slow-but-green PR is pending, never a false red (HANDOFF=1) =="
+HO=(HANDOFF=1)
+# slow but green: the wait runs out while a run is still ACTIVE -> pending, exit 0, and the evaluator finishes it
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" "${HO[@]}"
+chk "slow-but-green: the wait runs out on an active run: pending, one POST, exit 0 (not 'gave up')" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/pending/0"
+chk "slow-but-green: the pending names the run and says it is re-evaluated on completion" "$(post_n 1 | cut -f2 | grep -c 'still running after 0 min; re-evaluated when each run completes: waiting for 1 workflow runs: CI quality')" 1
+chk "slow-but-green: no failure is ever written" "$(cut -f1 "$FAKEGH/posts.log" | grep -c failure)" 0
+chk "slow-but-green: the job reports the hand-off in its output (handed_off=true)" "$(grep -c '^handed_off=true' "$WORK/gho")" 1
+# ... and when the run concludes, the default-branch evaluator (workflow_run: no wait, no hand-off) writes the verdict
+snap 1 "$DONE"; publish
+chk "slow-but-green: when the run completes the workflow_run evaluation writes success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+# control: the same situation without a hand-off is today's behaviour, a red after the wait
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}"
+chk "control: HANDOFF unset keeps 'gave up after N min' (failure, exit 1)" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" HANDOFF=0
+chk "control: HANDOFF=0 keeps 'gave up after N min' (failure, exit 1)" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" HANDOFF=yes
+chk "HANDOFF=yes is refused: no POST, exit 1" "$NPOSTS/$RC" "0/1"
+# one red -> red, at once, hand-off or not
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "one red job (Test failed): failure at once, one POST, no wait, exit 1" "$(post_n 1 | cut -f1)/$NPOSTS/$(grep -c '^wait: ' <<<"$PUBOUT")/$RC" "failure/1/0/1"
+pubreset; snap 1 "$RERUN"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "one red job while another run is still active: failure at once (red is not waited out, not handed off)" "$(post_n 1 | cut -f1)/$(grep -c '^wait: ' <<<"$PUBOUT")/$RC" "failure/0/1"
+# a missing run -> red with its cause (nothing active, so nothing to hand off to)
+pubreset; snap 1 "$NOQ"; publish "${WAITENV[@]}" "${HO[@]}"
+chk "a required run never started and nothing is active: failure with its cause, exit 1" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+chk "a missing run names what never reported (Lint and Test)" "$(post_n 1 | cut -f2 | grep -c 'never reported: ci-quality.yml:Lint, ci-quality.yml:Test')" 1
+# a cancelled run -> red (void, not green)
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "cancelled" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "a cancelled required job is void, not green: failure at once, exit 1" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+chk "the cancelled job is named with its conclusion" "$(post_n 1 | cut -f2 | grep -c 'Test (cancelled)')" 1
+# the tamper guard still wins over a hand-off
+pubreset; mk_standin; snap 1 "$RERUN"; echo "unapproved:$GPATHS" > "$FAKEGH/tamper.mode"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "tamper guard: an unapproved gate-file change fails even when the wait is handed off (no pending written)" "$(post_n 1 | cut -f1)/$NPOSTS/$RC" "failure/1/1"
+rm -f "$FAKEGH/tamper.mode"
+# runs still changing at the deadline: pending (the evaluator will settle it), not 'gave up waiting'
+pubreset; for i in $(seq 1 40); do snap "$i" "map(.updated_at = \"t$i\")"; done
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "runs still changing at the deadline with a hand-off: pending, exit 0 (never 'gave up waiting')" "$(post_n 1 | cut -f1)/$RC" "pending/0"
+echo "-- a stall is a red with a clear message, never an endless pending --"
+reset; mut_wr ". + [r(15;\"Estate Rules\";5;\"pull_request\";\"queued\";\"2026-11-17T10:00:10Z\")]"
+NOW_SAVED=$NOW; NOW=$((T0 + 181 * 60))
+expect "a required-or-awaited run still queued past the bound: stalled, naming it" failure 1 "stalled: never started within 180 min: Estate Rules"
+NOW=$((T0 + 179 * 60)); expect "one minute inside the bound it is still pending" pending 3 "waiting for 1 workflow runs: Estate Rules"
+reset; mut_wr ". + [r(15;\"Estate Rules\";5;\"pull_request\";\"in_progress\";\"2026-11-17T10:00:10Z\")]"
+NOW=$((T0 + 181 * 60)); expect "a run that STARTED but outlives the bound is 'timed out', not 'stalled'" failure 1 "timed out after 180 min: Estate Rules"
+NOW=$NOW_SAVED
+
+# Every suite script the reusable (or a script it runs) invokes must be on the fetch list: the job runs from a bare
+# directory holding ONLY what the "Read the profile and the verdict scripts" step fetched. A script that is invoked
+# but not fetched fails the whole gate with exit 127 (it did, on the pull request that added ci-gate-handoff.sh).
+invoked=$( { grep -ohE '\$\{?(suite|SUITE)\}?/scripts/[A-Za-z0-9._-]+\.(sh|mjs)' "$WORKFLOW" "$ROOT/scripts/ci-gate-publish.sh" "$ROOT/scripts/ci-gate-sweep.sh" "$ROOT/scripts/ci-gate-tamper-status.sh" "$ROOT/scripts/ci-gate-base-evidence.sh" | sed -E 's#^.*/scripts/#scripts/#'; } | sort -u)
+missing_fetch=''
+for sc in $invoked; do grep -qE "^[[:space:]]+fetch $sc\$" "$WORKFLOW" || missing_fetch+=" $sc"; done
+chk "every suite script invoked by the reusable or its scripts is fetched into the bare suite directory (missing:${missing_fetch:- none})" "${missing_fetch:- none}" " none"
+[[ -n $invoked ]] && ok "the check saw $(wc -w <<<"$invoked") invoked suite scripts (it is not vacuous)" || bad "the fetch-list check found no invoked scripts"
+echo "== ci-gate-handoff.sh: the hand-off exists only when the DEFAULT BRANCH has the event-driven caller =="
+HOD="$WORK/handoff"; mkdir -p "$HOD/bin"
+cat > "$HOD/bin/gh" <<'GHH'
+#!/usr/bin/env bash
+# fake gh: the caller file ($FAKE_CALLER), the branch's rules ($FAKE_RULES) and the branch summary ($FAKE_BRANCH);
+# each fails when its file is absent or $FAKE_<X>_FAIL is set
+for a in "$@"; do case $a in
+  repos/*/contents/*) echo "$a" >> "${HANDOFF_LOG:-/dev/null}"; [[ -f ${FAKE_CALLER:-/nonexistent} ]] && { cat "$FAKE_CALLER"; exit 0; } || exit 1 ;;
+  repos/*/rules/branches/*) echo "$a" >> "${HANDOFF_LOG:-/dev/null}"; [[ -z ${FAKE_RULES_FAIL:-} && -f ${FAKE_RULES:-/nonexistent} ]] && { cat "$FAKE_RULES"; exit 0; } || exit 1 ;;
+  repos/*/branches/*/protection) echo "$a" >> "${HANDOFF_LOG:-/dev/null}"; exit 1 ;;
+  repos/*/branches/*) echo "$a" >> "${HANDOFF_LOG:-/dev/null}"; [[ -z ${FAKE_BRANCH_FAIL:-} && -f ${FAKE_BRANCH:-/nonexistent} ]] && { cat "$FAKE_BRANCH"; exit 0; } || exit 1 ;;
+  repos/*) [[ -z ${FAKE_REPO_FAIL:-} ]] && { echo main; exit 0; } || exit 1 ;;   # `gh api repos/X --jq .default_branch`
+esac; done
+exit 1
+GHH
+chmod +x "$HOD/bin/gh"
+# what the default branch requires: the status as a ruleset rule (the shape of this repository's real Branch-Floor ruleset)
+rule() { jq -nc --arg c "$1" '{type:"required_status_checks",parameters:{do_not_enforce_on_create:false,required_status_checks:[{context:$c}],strict_required_status_checks_policy:true},ruleset_id:1,ruleset_source:"example/repo",ruleset_source_type:"Repository"}'; }
+echo "[{\"type\":\"deletion\",\"ruleset_id\":1},$(rule 'CI/gate')]" > "$HOD/rules.status.json"
+echo "[{\"type\":\"deletion\",\"ruleset_id\":1},$(rule 'gate-pr / CI gate')]" > "$HOD/rules.check.json"
+echo "[$(rule 'CI/gate'),$(rule 'gate-pr / CI gate')]" > "$HOD/rules.both.json"
+echo "[$(rule 'build'),$(rule 'CI gate')]" > "$HOD/rules.other.json"
+echo '[{"type":"deletion","ruleset_id":1}]' > "$HOD/rules.none.json"
+echo '{"error":"not an array"}' > "$HOD/rules.bad.json"
+echo '{"protected":false}' > "$HOD/branch.unprotected.json"
+echo '{"protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"everyone","contexts":["CI/gate"],"checks":[{"context":"build"}]}}}' > "$HOD/branch.classic-status.json"
+echo '{"protected":true,"protection":{"enabled":true,"required_status_checks":{"enforcement_level":"non_admins","contexts":[],"checks":[{"context":"gate-pr / CI gate","app_id":15368}]}}}' > "$HOD/branch.classic-check.json"
+echo '{"protected":true,"protection":{"enabled":false,"required_status_checks":{"enforcement_level":"off","contexts":["CI/gate"],"checks":[]}}}' > "$HOD/branch.classic-off.json"
+echo '{"protected":true}' > "$HOD/branch.noprotection.json"
+echo '{"name":"main"}' > "$HOD/branch.bad.json"
+ho() { # <caller file or ''> [VAR=value ...] -> HOOUT (stdout) HOERR (stderr); rules: status required unless FAKE_RULES= is given
+  HOERR=$(PATH="$HOD/bin:$PATH" FAKE_CALLER="$1" FAKE_RULES="$HOD/rules.status.json" FAKE_BRANCH="$HOD/branch.unprotected.json" HANDOFF_LOG="$HOD/log" \
+    REPO=example/repo DEFAULT_BRANCH=main CONTEXT='CI/gate' CALLER_REF='example/repo/.github/workflows/ci-gate.yml@refs/pull/3/merge' env "${@:2}" bash "$ROOT/scripts/ci-gate-handoff.sh" 2>&1 >"$HOD/out"); HOOUT=$(cat "$HOD/out")
+}
+printf 'on:\n  pull_request:\n  workflow_run:\n    workflows: [A]\n    types: [completed, in_progress]\n  schedule:\n    - cron: "7,22,37,52 * * * *"\n' > "$HOD/ok.yml"
+: > "$HOD/log"; ho "$HOD/ok.yml"
+chk "workflow_run completed + schedule on the default branch: hand-off allowed (1)" "$HOOUT" 1
+chk "the caller is read from the DEFAULT BRANCH (?ref=main), never the pull request" "$(grep -c 'contents/.github/workflows/ci-gate.yml?ref=main' "$HOD/log")" 1
+printf 'on:\n  workflow_run:\n    workflows: [A]\n  schedule:\n    - cron: "7 * * * *"\n' > "$HOD/notypes.yml"; ho "$HOD/notypes.yml"
+chk "workflow_run without 'types' (every type) counts: 1" "$HOOUT" 1
+printf 'on:\n  workflow_run:\n    workflows: [A]\n    types: [in_progress]\n  schedule:\n    - cron: "7 * * * *"\n' > "$HOD/nocomp.yml"; ho "$HOD/nocomp.yml"
+chk "workflow_run without the completed type: 0" "$HOOUT" 0
+printf 'on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n' > "$HOD/nosched.yml"; ho "$HOD/nosched.yml"
+chk "no schedule (a run that never completes would never be re-evaluated): 0" "$HOOUT" 0
+chk "... and it says why" "$(grep -c 'no schedule' <<<"$HOERR")" 1
+printf 'on:\n  pull_request:\n' > "$HOD/pronly.yml"; ho "$HOD/pronly.yml"
+chk "a caller with only pull_request (the bootstrap shape): 0" "$HOOUT" 0
+ho ""
+chk "no caller on the default branch yet (the bootstrap pull request adds it): 0" "$HOOUT" 0
+printf 'on: [unclosed\n' > "$HOD/bad.yml"; ho "$HOD/bad.yml"
+chk "unreadable YAML: 0 (fail safe)" "$HOOUT" 0
+ho "$HOD/ok.yml" CALLER_REF='example/repo/../../etc/passwd@x'
+chk "a caller path outside .github/workflows: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" DEFAULT_BRANCH=''
+chk "no default branch: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" DEFAULT_BRANCH='ma in'
+chk "a malformed default branch: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" REPO='not a repo'
+chk "a malformed REPO: 0" "$HOOUT" 0
+PATH_NOGH=$(mktemp -d); ln -s "$(command -v bash)" "$PATH_NOGH/bash"; ln -s "$(command -v jq)" "$PATH_NOGH/jq"
+HOOUT=$(PATH="$PATH_NOGH" REPO=example/repo DEFAULT_BRANCH=main CALLER_REF='example/repo/.github/workflows/ci-gate.yml@x' "$(command -v bash)" "$ROOT/scripts/ci-gate-handoff.sh" 2>/dev/null)
+chk "gh missing: 0" "$HOOUT" 0
+echo "-- what the default branch REQUIRES decides it: a green gate-pr job must never be able to merge before the verdict --"
+ho "$HOD/ok.yml"
+chk "status required by a ruleset: hand-off allowed (1)" "$HOOUT" 1
+: > "$HOD/log"; ho "$HOD/ok.yml"
+chk "the rules and the branch summary are each read once, for the DEFAULT BRANCH (never the pull request)" "$(grep -c 'rules/branches/main$' "$HOD/log")/$(grep -c 'repos/example/repo/branches/main$' "$HOD/log")" "1/1"
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.none.json" FAKE_BRANCH="$HOD/branch.classic-status.json"
+chk "status required by CLASSIC protection (branch summary, contexts): hand-off allowed" "$HOOUT" 1
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.check.json"
+chk "ONLY the gate-pr check run is required (not the status): NO hand-off (its green would satisfy merge before the verdict)" "$HOOUT" 0
+chk "... and the reason says so" "$(grep -c 'only the gate-pr check run is required' <<<"$HOERR")" 1
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.none.json" FAKE_BRANCH="$HOD/branch.classic-check.json"
+chk "the gate-pr check run required by CLASSIC protection (checks[]), not the status: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.both.json"
+chk "BOTH required: hand-off allowed (merge still needs the status, which stays pending until the verdict; the check's green cannot satisfy merge alone)" "$HOOUT" 1
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.none.json" FAKE_BRANCH="$HOD/branch.classic-check.json" FAKE_RULES="$HOD/rules.status.json"
+chk "status via ruleset AND the check via classic protection: hand-off allowed" "$HOOUT" 1
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.none.json"
+chk "nothing about this gate is required: NO hand-off (nothing to prove)" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.other.json"
+chk "only other contexts are required (build, and 'CI gate' that is not a check-run name of this gate): NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.none.json" FAKE_BRANCH="$HOD/branch.classic-off.json"
+chk "classic protection disabled / enforcement off: its contexts do not count: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_RULES_FAIL=1
+chk "the ruleset read fails (permissions, API error): NO hand-off (unreadable is not proof)" "$HOOUT" 0
+chk "... and the reason says the required checks could not be read" "$(grep -c 'could not be read' <<<"$HOERR")" 1
+ho "$HOD/ok.yml" FAKE_BRANCH_FAIL=1
+chk "the branch summary read fails: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_RULES="$HOD/rules.bad.json"
+chk "a malformed rules answer (not an array): NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_BRANCH="$HOD/branch.noprotection.json"
+chk "a protected branch whose protection summary is missing: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FAKE_BRANCH="$HOD/branch.bad.json"
+chk "a malformed branch answer: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" CONTEXT=''
+chk "no status context given: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" CONTEXT='CI / gate' FAKE_RULES="$HOD/rules.status.json"
+chk "a different context is required than the one this gate publishes: NO hand-off" "$HOOUT" 0
+ho "$HOD/ok.yml" FACTS=1
+chk "FACTS=1 prints one tab-separated line: caller subscribed swept status_required check_required decision" "$(cut -f1-6 <<<"$HOOUT" | tr '\t' ',')" "yes,yes,yes,yes,no,1"
+ho "$HOD/ok.yml" FACTS=1 FAKE_RULES_FAIL=1
+chk "FACTS=1 marks what it could not read as ?" "$(cut -f4-6 <<<"$HOOUT" | tr '\t' ',')" "?,?,0"
+echo "-- ci-gate-handoff-audit.sh: the per-consumer table (what the owner runs with a token that can read the consumers) --"
+AP="$HOD/profiles"; mkdir -p "$AP/o"; : > "$AP/o/alpha.json"; : > "$AP/o/beta.json"
+audit() { PATH="$HOD/bin:$PATH" FAKE_CALLER="$HOD/ok.yml" FAKE_RULES="$HOD/rules.status.json" FAKE_BRANCH="$HOD/branch.unprotected.json" env "$@" bash "$ROOT/scripts/ci-gate-handoff-audit.sh" "$AP" 2>/dev/null; }
+A=$(audit)
+chk "audit: a header plus one row per profile" "$(grep -c . <<<"$A")" 3
+chk "audit: a consumer with the event-driven caller and the status required: handoff=1" "$(awk -F'\t' '$1=="o/alpha"{print $3","$4","$5","$6","$7","$8}' <<<"$A")" "yes,yes,yes,yes,no,1"
+A=$(audit FAKE_CALLER="$HOD/pronly.yml"); chk "audit: a caller without workflow_run completed or a schedule: subscribed=no, handoff=0" "$(awk -F'\t' '$1=="o/beta"{print $4","$8}' <<<"$A")" "no,0"
+A=$(audit FAKE_CALLER="$HOD/nosched.yml"); chk "audit: a caller without a schedule: swept=no" "$(awk -F'\t' '$1=="o/beta"{print $4","$5","$8}' <<<"$A")" "yes,no,0"
+A=$(audit FAKE_RULES="$HOD/rules.check.json"); chk "audit: only the check run required: status_required=no check_required=yes handoff=0" "$(awk -F'\t' '$1=="o/beta"{print $6","$7","$8}' <<<"$A")" "no,yes,0"
+A=$(audit FAKE_RULES_FAIL=1); chk "audit: rules unreadable: the facts are ? (unknown, not no) and handoff=0" "$(awk -F'\t' '$1=="o/beta"{print $6","$7","$8}' <<<"$A")" "?,?,0"
+A=$(audit FAKE_REPO_FAIL=1); chk "audit: a repository the token cannot read is reported as unreadable, not skipped" "$(awk -F'\t' '$1=="o/beta"{print $2","$8}' <<<"$A")" "?,0"
+echo "-- the real callers of this suite are hand-off eligible; the workflow wires the decision to the PR path only --"
+for f in .github/workflows/ci-gate-caller.yml templates/ci-gate-caller.yml; do
+  ho "$ROOT/$f"; chk "$f: workflow_run completed + schedule: hand-off allowed" "$HOOUT" 1
+done
+grep -q 'HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" CONTEXT="$CONTEXT" bash "$suite/scripts/ci-gate-handoff.sh") || HANDOFF=0' "$WORKFLOW" \
+  && grep -q 'WAIT_SECONDS=$((WAIT_MINUTES \* 60)) HANDOFF="$HANDOFF"' "$WORKFLOW" && ok "ci-gate.yml computes HANDOFF from the default branch and passes it to the publisher (pull_request path)" || bad "ci-gate.yml does not wire HANDOFF"
+grep -n 'WAIT_SECONDS=0 bash' "$WORKFLOW" | grep -q HANDOFF && bad "a non-pull_request invocation carries HANDOFF" || ok "the workflow_run invocation (WAIT_SECONDS=0) carries no HANDOFF"
+
 echo "-- bad wait settings fail closed --"
 pubreset; snap 1 "$DONE"; publish WAIT_SECONDS=abc
 chk "WAIT_SECONDS=abc: refused, no POST, exit 1" "$NPOSTS/$RC" "0/1"
@@ -1451,13 +1633,13 @@ rpc() { [ -f "$WORK/rp/$1" ] && grep -c "${2:-.}" "$WORK/rp/$1" || echo 0; }
 rp_landed() { [ -f "$WORK/rp/tmp/ci-gate-suite/profiles/ci-gate/example/.github.json" ] && echo yes || echo no; }
 rp_run fail
 chk "git refused: a .github repository's profile is read through the contents API from profiles/ci-gate/example/.github.json and lands under the owner" \
-  "$RC/$(rpc fetched '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)" "0/1/12/yes"
+  "$RC/$(rpc fetched '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)" "0/1/13/yes"
 rp_run ok
-chk "git works: one fetch of the pinned commit, all twelve files read from it, no contents-API call, the profile lands under the owner" \
-  "$RC/$(rpc gitfetch)/$(rpc gitfetch "github.com/hyperpolymath/proven-cicd-and-workflows $(printf 'c%.0s' $(seq 40))")/$(rpc gitread)/$(rpc gitread '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)/$(grep -c 'via git' "$WORK/rp/out")" "0/1/1/12/1/0/yes/1"
+chk "git works: one fetch of the pinned commit, all thirteen files read from it, no contents-API call, the profile lands under the owner" \
+  "$RC/$(rpc gitfetch)/$(rpc gitfetch "github.com/hyperpolymath/proven-cicd-and-workflows $(printf 'c%.0s' $(seq 40))")/$(rpc gitread)/$(rpc gitread '^profiles/ci-gate/example/\.github\.json$')/$(rpc fetched)/$(rp_landed)/$(grep -c 'via git' "$WORK/rp/out")" "0/1/1/13/1/0/yes/1"
 rp_run wronghead
 chk "git fetched another commit than the pin: nothing is read from it, the contents API is used instead" \
-  "$RC/$(rpc gitread)/$(rpc fetched)/$(grep -c 'via api' "$WORK/rp/out")" "0/0/12/1"
+  "$RC/$(rpc gitread)/$(rpc fetched)/$(grep -c 'via api' "$WORK/rp/out")" "0/0/13/1"
 echo "== the publisher and the sweep refuse a malformed coordinate; a .github repository resolves =="
 jq '.repository = "example/.github"' "$FX/profile.json" > "$SUITE_DIR/profiles/ci-gate/example/.github.json"
 pubreset; snap 1 "$DONE"; publish REPO=example/.github
