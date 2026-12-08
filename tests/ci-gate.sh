@@ -769,6 +769,107 @@ pubreset; for i in $(seq 1 10); do snap "$i" "map(.updated_at = \"t$i\")"; done
 snap 11 "$DONE"; publish "${WAITENV[@]}"
 chk "PR can settle successfully after five moving rounds" "$(post_n 1 | cut -f1)/$RC/$CALLS" "success/0/13"
 
+echo "== event-driven hand-off: a slow-but-green PR is pending, never a false red (HANDOFF=1) =="
+HO=(HANDOFF=1)
+# slow but green: the wait runs out while a run is still ACTIVE -> pending, exit 0, and the evaluator finishes it
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" "${HO[@]}"
+chk "slow-but-green: the wait runs out on an active run: pending, one POST, exit 0 (not 'gave up')" "$NPOSTS/$(post_n 1 | cut -f1)/$RC" "1/pending/0"
+chk "slow-but-green: the pending names the run and says it is re-evaluated on completion" "$(post_n 1 | cut -f2 | grep -c 'still running after 0 min; re-evaluated when each run completes: waiting for 1 workflow runs: CI quality')" 1
+chk "slow-but-green: no failure is ever written" "$(cut -f1 "$FAKEGH/posts.log" | grep -c failure)" 0
+chk "slow-but-green: the job reports the hand-off in its output (handed_off=true)" "$(grep -c '^handed_off=true' "$WORK/gho")" 1
+# ... and when the run concludes, the default-branch evaluator (workflow_run: no wait, no hand-off) writes the verdict
+snap 1 "$DONE"; publish
+chk "slow-but-green: when the run completes the workflow_run evaluation writes success" "$(post_n 1 | cut -f1)/$RC" "success/0"
+# control: the same situation without a hand-off is today's behaviour, a red after the wait
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}"
+chk "control: HANDOFF unset keeps 'gave up after N min' (failure, exit 1)" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" HANDOFF=0
+chk "control: HANDOFF=0 keeps 'gave up after N min' (failure, exit 1)" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+pubreset; snap 1 "$RERUN"; publish "${WAITENV[@]}" HANDOFF=yes
+chk "HANDOFF=yes is refused: no POST, exit 1" "$NPOSTS/$RC" "0/1"
+# one red -> red, at once, hand-off or not
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "one red job (Test failed): failure at once, one POST, no wait, exit 1" "$(post_n 1 | cut -f1)/$NPOSTS/$(grep -c '^wait: ' <<<"$PUBOUT")/$RC" "failure/1/0/1"
+pubreset; snap 1 "$RERUN"; jq 'map(if .name == "Test" then .conclusion = "failure" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "one red job while another run is still active: failure at once (red is not waited out, not handed off)" "$(post_n 1 | cut -f1)/$(grep -c '^wait: ' <<<"$PUBOUT")/$RC" "failure/0/1"
+# a missing run -> red with its cause (nothing active, so nothing to hand off to)
+pubreset; snap 1 "$NOQ"; publish "${WAITENV[@]}" "${HO[@]}"
+chk "a required run never started and nothing is active: failure with its cause, exit 1" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+chk "a missing run names what never reported (Lint and Test)" "$(post_n 1 | cut -f2 | grep -c 'never reported: ci-quality.yml:Lint, ci-quality.yml:Test')" 1
+# a cancelled run -> red (void, not green)
+pubreset; snap 1 "$DONE"; jq 'map(if .name == "Test" then .conclusion = "cancelled" else . end)' "$FX/jobs.json" > "$FAKEGH/jobs.json"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "a cancelled required job is void, not green: failure at once, exit 1" "$(post_n 1 | cut -f1)/$RC" "failure/1"
+chk "the cancelled job is named with its conclusion" "$(post_n 1 | cut -f2 | grep -c 'Test (cancelled)')" 1
+# the tamper guard still wins over a hand-off
+pubreset; mk_standin; snap 1 "$RERUN"; echo "unapproved:$GPATHS" > "$FAKEGH/tamper.mode"
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "tamper guard: an unapproved gate-file change fails even when the wait is handed off (no pending written)" "$(post_n 1 | cut -f1)/$NPOSTS/$RC" "failure/1/1"
+rm -f "$FAKEGH/tamper.mode"
+# runs still changing at the deadline: pending (the evaluator will settle it), not 'gave up waiting'
+pubreset; for i in $(seq 1 40); do snap "$i" "map(.updated_at = \"t$i\")"; done
+publish "${WAITENV[@]}" "${HO[@]}"
+chk "runs still changing at the deadline with a hand-off: pending, exit 0 (never 'gave up waiting')" "$(post_n 1 | cut -f1)/$RC" "pending/0"
+echo "-- a stall is a red with a clear message, never an endless pending --"
+reset; mut_wr ". + [r(15;\"Estate Rules\";5;\"pull_request\";\"queued\";\"2026-11-17T10:00:10Z\")]"
+NOW_SAVED=$NOW; NOW=$((T0 + 181 * 60))
+expect "a required-or-awaited run still queued past the bound: stalled, naming it" failure 1 "stalled: never started within 180 min: Estate Rules"
+NOW=$((T0 + 179 * 60)); expect "one minute inside the bound it is still pending" pending 3 "waiting for 1 workflow runs: Estate Rules"
+reset; mut_wr ". + [r(15;\"Estate Rules\";5;\"pull_request\";\"in_progress\";\"2026-11-17T10:00:10Z\")]"
+NOW=$((T0 + 181 * 60)); expect "a run that STARTED but outlives the bound is 'timed out', not 'stalled'" failure 1 "timed out after 180 min: Estate Rules"
+NOW=$NOW_SAVED
+
+echo "== ci-gate-handoff.sh: the hand-off exists only when the DEFAULT BRANCH has the event-driven caller =="
+HOD="$WORK/handoff"; mkdir -p "$HOD/bin"
+cat > "$HOD/bin/gh" <<'GHH'
+#!/usr/bin/env bash
+# serves $FAKE_CALLER for a contents request (the raw file), fails when it is unset or absent
+for a in "$@"; do case $a in repos/*/contents/*) echo "$a" >> "${HANDOFF_LOG:-/dev/null}"; [[ -f ${FAKE_CALLER:-/nonexistent} ]] && { cat "$FAKE_CALLER"; exit 0; } || exit 1 ;; esac; done
+exit 1
+GHH
+chmod +x "$HOD/bin/gh"
+ho() { # <caller file or ''> -> HOOUT (stdout) HOERR (stderr)
+  HOERR=$(PATH="$HOD/bin:$PATH" FAKE_CALLER="$1" HANDOFF_LOG="$HOD/log" REPO=example/repo DEFAULT_BRANCH=main \
+    CALLER_REF='example/repo/.github/workflows/ci-gate.yml@refs/pull/3/merge' env "${@:2}" bash "$ROOT/scripts/ci-gate-handoff.sh" 2>&1 >"$HOD/out"); HOOUT=$(cat "$HOD/out")
+}
+printf 'on:\n  pull_request:\n  workflow_run:\n    workflows: [A]\n    types: [completed, in_progress]\n  schedule:\n    - cron: "7,22,37,52 * * * *"\n' > "$HOD/ok.yml"
+: > "$HOD/log"; ho "$HOD/ok.yml"
+chk "workflow_run completed + schedule on the default branch: hand-off allowed (1)" "$HOOUT" 1
+chk "the caller is read from the DEFAULT BRANCH (?ref=main), never the pull request" "$(grep -c 'contents/.github/workflows/ci-gate.yml?ref=main' "$HOD/log")" 1
+printf 'on:\n  workflow_run:\n    workflows: [A]\n  schedule:\n    - cron: "7 * * * *"\n' > "$HOD/notypes.yml"; ho "$HOD/notypes.yml"
+chk "workflow_run without 'types' (every type) counts: 1" "$HOOUT" 1
+printf 'on:\n  workflow_run:\n    workflows: [A]\n    types: [in_progress]\n  schedule:\n    - cron: "7 * * * *"\n' > "$HOD/nocomp.yml"; ho "$HOD/nocomp.yml"
+chk "workflow_run without the completed type: 0" "$HOOUT" 0
+printf 'on:\n  workflow_run:\n    workflows: [A]\n    types: [completed]\n' > "$HOD/nosched.yml"; ho "$HOD/nosched.yml"
+chk "no schedule (a run that never completes would never be re-evaluated): 0" "$HOOUT" 0
+chk "... and it says why" "$(grep -c 'no schedule' <<<"$HOERR")" 1
+printf 'on:\n  pull_request:\n' > "$HOD/pronly.yml"; ho "$HOD/pronly.yml"
+chk "a caller with only pull_request (the bootstrap shape): 0" "$HOOUT" 0
+ho ""
+chk "no caller on the default branch yet (the bootstrap pull request adds it): 0" "$HOOUT" 0
+printf 'on: [unclosed\n' > "$HOD/bad.yml"; ho "$HOD/bad.yml"
+chk "unreadable YAML: 0 (fail safe)" "$HOOUT" 0
+ho "$HOD/ok.yml" CALLER_REF='example/repo/../../etc/passwd@x'
+chk "a caller path outside .github/workflows: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" DEFAULT_BRANCH=''
+chk "no default branch: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" DEFAULT_BRANCH='ma in'
+chk "a malformed default branch: 0" "$HOOUT" 0
+ho "$HOD/ok.yml" REPO='not a repo'
+chk "a malformed REPO: 0" "$HOOUT" 0
+PATH_NOGH=$(mktemp -d); ln -s "$(command -v bash)" "$PATH_NOGH/bash"; ln -s "$(command -v jq)" "$PATH_NOGH/jq"
+HOOUT=$(PATH="$PATH_NOGH" REPO=example/repo DEFAULT_BRANCH=main CALLER_REF='example/repo/.github/workflows/ci-gate.yml@x' "$(command -v bash)" "$ROOT/scripts/ci-gate-handoff.sh" 2>/dev/null)
+chk "gh missing: 0" "$HOOUT" 0
+echo "-- the real callers of this suite are hand-off eligible; the workflow wires the decision to the PR path only --"
+for f in .github/workflows/ci-gate-caller.yml templates/ci-gate-caller.yml; do
+  ho "$ROOT/$f"; chk "$f: workflow_run completed + schedule: hand-off allowed" "$HOOUT" 1
+done
+grep -q 'HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" bash "$suite/scripts/ci-gate-handoff.sh")' "$WORKFLOW" \
+  && grep -q 'WAIT_SECONDS=$((WAIT_MINUTES \* 60)) HANDOFF="$HANDOFF"' "$WORKFLOW" && ok "ci-gate.yml computes HANDOFF from the default branch and passes it to the publisher (pull_request path)" || bad "ci-gate.yml does not wire HANDOFF"
+grep -n 'WAIT_SECONDS=0 bash' "$WORKFLOW" | grep -q HANDOFF && bad "a non-pull_request invocation carries HANDOFF" || ok "the workflow_run invocation (WAIT_SECONDS=0) carries no HANDOFF"
+
 echo "-- bad wait settings fail closed --"
 pubreset; snap 1 "$DONE"; publish WAIT_SECONDS=abc
 chk "WAIT_SECONDS=abc: refused, no POST, exit 1" "$NPOSTS/$RC" "0/1"

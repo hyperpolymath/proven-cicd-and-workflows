@@ -138,11 +138,14 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
   ($rows | map(select(.open | length > 0)) | map(.name)) as $unfinished |
   [$wr[0][] | select(.name != $gate) | select(.status as $s | active | index($s))] as $running |
   ($running | map(.name) | unique) as $runningNames |
+  ($running | map(select(.status != "in_progress")) | map(.name) | unique) as $notStarted |
   (($kept + $running) as $clock | if ($clock | length) > 0 then (($clock | map(.created_at | fromdateiso8601) | min) as $oldest | (($now - $oldest) / 60 | floor)) else null end) as $age |
   (if ($failed | length) > 0 then
      {state: "failure", description: ("failed: " + ($failed | map(.name + " (" + (.bad | unique | join("/")) + ")") | join(", ")))}
    elif ($running | length) > 0 and $age != null and $age < $timeout then
      {state: "pending", description: ("waiting for " + ($running | length | tostring) + " workflow runs: " + names($runningNames))}
+   elif ($running | length) > 0 and ($notStarted | length) > 0 then
+     {state: "failure", description: ("stalled: never started within " + ($timeout | tostring) + " min: " + names($notStarted))}
    elif ($running | length) > 0 then
      {state: "failure", description: ("timed out after " + ($timeout | tostring) + " min: " + names($runningNames))}
    elif ($missing | length) > 0 then

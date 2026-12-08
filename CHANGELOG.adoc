@@ -3,6 +3,20 @@
 
 == Unreleased
 
+=== Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
+
+* `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
+  `completed` plus the `schedule` sweep; `scripts/ci-gate-handoff.sh`), a wait that runs out while runs are still
+  active publishes `pending` (still running; re-evaluated when each run completes) and exits 0; the default-branch
+  evaluator writes the verdict when the runs conclude. Without that evaluator (bootstrap, or any doubt) the bounded
+  wait and `gave up after N min` are unchanged.
+* Unchanged and tested: a red or cancelled required job fails at once; a missing run fails with `never reported`; the
+  tamper guard still fails an unapproved gate-file change before any pending or success.
+* New: a run that never starts within `timeout_minutes` is `stalled: never started within N min: <workflow>`
+  (a stall, not slowness); one that started and outlives it stays `timed out after N min`.
+* Why: rsr-template-repo#549: Estate Rules takes ~45 min; the gate gave up at 30 and reported failure although
+  every awaited run succeeded.
+
 === Fixed: fail-open hole in the relative bench gate (follow-up to #227)
 
 * A failing base resolver wrote an empty `sha=`, so the base checkout took the event's own commit and the gate

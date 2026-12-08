@@ -15,6 +15,12 @@
 #   CI_GATE_NOW      test hook: epoch seconds instead of `date +%s`
 #   WAIT_SECONDS POLL_SECONDS  pull_request: keep polling while the verdict only means
 #                    "not finished" (pending, never reported, never completed); 0 elsewhere
+#   HANDOFF          pull_request only (default 0). 1 = an event-driven evaluator is known to exist on the default
+#                    branch (scripts/ci-gate-handoff.sh: a `workflow_run` completed trigger AND the schedule sweep). Then a
+#                    wait that is used up while runs are merely still ACTIVE does not fail: it writes `pending` ("still
+#                    running; re-evaluated when each run completes") and exits 0, and the evaluator writes the verdict
+#                    when the runs conclude. Slowness is not failure. Everything else is unchanged: a red job, a missing
+#                    run, a cancelled run, a stalled run (verdict `timed out` / `stalled`) and the tamper guard still fail.
 #   CI_GATE_CLOCK    test hook: command returning elapsed-clock seconds (default: date +%s)
 #   CI_GATE_SLEEP    test hook: the sleep command
 #   GITHUB_STEP_SUMMARY, GITHUB_OUTPUT                  optional; `published=true` is written
@@ -78,6 +84,7 @@
 set -uo pipefail
 MAX_ROUNDS=5
 WAIT_SECONDS=${WAIT_SECONDS:-0}; POLL_SECONDS=${POLL_SECONDS:-20}   # pull_request wait; 0 = evaluate once
+HANDOFF=${HANDOFF:-0}; [[ $HANDOFF == 0 || $HANDOFF == 1 ]] || { echo "::error::ci-gate-publish: HANDOFF must be 0 or 1; NO VERDICT WAS PRODUCED"; exit 1; }
 SUITE=${SUITE:-}; WORK=${WORK:-}
 SERVER_URL=${SERVER_URL:-https://github.com}; RUN_ID=${RUN_ID:-0}; WF_REPO=${WF_REPO:-}; WF_SHA=${WF_SHA:-}
 for v in REPO HEAD_SHA CONTEXT TIMEOUT_MINUTES GATE_NAME SUITE CI_GATE_STATUS_LIB; do
@@ -343,8 +350,15 @@ while :; do
           continue
         fi
         if [[ $state == pending ]]; then
-          state=failure; rc=1
-          description="gave up after $((WAIT_SECONDS / 60)) min: $description"
+          if [[ $HANDOFF == 1 ]]; then
+            # Slow is not red: leave `pending` standing and let the default-branch evaluator (workflow_run
+            # completed, plus the sweep for a run that never ends) write the verdict when the runs conclude.
+            description="still running after $((WAIT_SECONDS / 60)) min; re-evaluated when each run completes: $description"
+            [[ -z ${GITHUB_OUTPUT:-} ]] || echo "handed_off=true" >> "$GITHUB_OUTPUT"
+          else
+            state=failure; rc=1
+            description="gave up after $((WAIT_SECONDS / 60)) min: $description"
+          fi
         fi ;;
     esac
   fi
@@ -379,7 +393,7 @@ done
 # e. never settled: fail at the pull_request deadline, pending for other events
 if [[ $settled -ne 1 ]]; then
   state=pending; description='runs still changing'; rc=0
-  if ((WAIT_SECONDS > 0)); then
+  if ((WAIT_SECONDS > 0)) && [[ $HANDOFF != 1 ]]; then
     state=failure; description='gave up waiting: runs still changing'; rc=1
   fi
   echo "::warning::the workflow runs of $HEAD_SHA kept changing for $MAX_ROUNDS rounds; publishing $state"
