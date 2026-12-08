@@ -109,7 +109,7 @@ concurrency:
 jobs:
   gates:
     name: Each gate can fail for what it checks
-    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
+    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 60
     env:
       JAVA: /usr/lib/jvm/java-21-openjdk-amd64/bin/java
