@@ -21,10 +21,10 @@ That file is not edited by the pilot.
   The owner provisions the VM and the registration token.
 . *Fork PRs never run on owned hardware.* This repository is public. A job
   triggered by a pull request whose head repository is not this one
-  (`pull_request` or `pull_request_target`) runs on `ubuntu-latest`, always.
+  (`pull_request` or `pull_request_target`) runs on `ubuntu-24.04`, always.
 . *One variable switches every gate.* `runs-on` reads `vars.ESTATE_RUNNER`, a
   single runner label (for example `estate-owned`, the label the owned runners
-  register with). Unset or empty means `ubuntu-latest`. The owner moves gates in
+  register with). Unset or empty means `ubuntu-24.04`. The owner moves gates in
   either direction by changing the variable. No owned label is written in any
   workflow. GitHub never falls back by itself when a self-hosted runner is
   offline (the job just queues), so the variable is the fallback.
@@ -37,7 +37,7 @@ the text byte-for-byte):
 
 [source]
 ----
-${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}
+${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
 ----
 
 Semantics (`&&` and `||` return their operands, as in the GitHub expression
@@ -46,18 +46,18 @@ language, so `a && b || c` is a conditional):
 [cols="3,2,2,2",options="header"]
 |===
 | Trigger | `ESTATE_RUNNER` unset | empty | `estate-owned`
-| `push` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
-| same-repository `pull_request` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
-| fork `pull_request` | `ubuntu-latest` | `ubuntu-latest` | `ubuntu-latest`
-| fork `pull_request_target` | `ubuntu-latest` | `ubuntu-latest` | `ubuntu-latest`
-| `schedule` | `ubuntu-latest` | `ubuntu-latest` | `estate-owned`
+| `push` | `ubuntu-24.04` | `ubuntu-24.04` | `estate-owned`
+| same-repository `pull_request` | `ubuntu-24.04` | `ubuntu-24.04` | `estate-owned`
+| fork `pull_request` | `ubuntu-24.04` | `ubuntu-24.04` | `ubuntu-24.04`
+| fork `pull_request_target` | `ubuntu-24.04` | `ubuntu-24.04` | `ubuntu-24.04`
+| `schedule` | `ubuntu-24.04` | `ubuntu-24.04` | `estate-owned`
 |===
 
 *One deliberate difference from the suggested shape.* The fork test is
 `head.repo.full_name != github.repository`, not `head.repo.fork`. When a fork
 has been deleted, GitHub reports `head.repo` as `null`; `.fork` is then `null`
 (falsy) and the job would have gone to the owned runner, whereas
-`null != 'owner/repo'` is true and keeps it on `ubuntu-latest`. The test covers
+`null != 'owner/repo'` is true and keeps it on `ubuntu-24.04`. The test covers
 this case. A PR from another repository of the same owner is also treated as a
 fork, which is the safe direction.
 
@@ -72,11 +72,14 @@ their jobs. Inside a called workflow `github.event_name` and `vars` are the
 caller's, so an outside caller that has set `ESTATE_RUNNER` would be routed too
 once it takes this revision: a point for the estate rollout.
 
-*Image change.* Jobs that were pinned to `ubuntu-24.04` now fall back to
-`ubuntu-latest`, as the ruling requires. At the time of writing `ubuntu-latest`
-is 24.04, so nothing moves today, but the pin no longer holds when GitHub
-advances the label. The language gates' toolchain pins are Ubuntu 24.04 builds,
-and they keep their `ubuntu-24.04` input default.
+*Image pin.* The GitHub-hosted fallback is `ubuntu-24.04`, not
+`ubuntu-latest`. The pilot first used `ubuntu-latest`; on 2026-12-07 that label
+already resolved to `ubuntu-26.04`, whose `agda` binary does not match the
+Ubuntu 24.04 build pinned in the language gates, so the Agda gate failed on
+main (Language Gates Self-Test, run 47946456531). A label that GitHub moves is
+not a pin. The fallback image changes only by editing the expression, which the
+test holds byte-identical across every workflow. The language gates' own
+`runs-on` input default is also `ubuntu-24.04`.
 
 == Not routed
 
@@ -114,7 +117,7 @@ an offline label stays queued; cancel and re-run it.
 Inventoried from this repository's workflows, composite actions and the scripts
 they call. A GitHub-hosted image provides these implicitly; the owned image must
 carry them, because a job on `estate-owned` that lacks one fails where the same
-job on `ubuntu-latest` passes.
+job on `ubuntu-24.04` passes.
 
 [cols="2,3",options="header"]
 |===
@@ -146,7 +149,7 @@ GitHub-hosted conveniences:
   unless the image provides it and the container allows it; the Guix image
   should either carry the packages these steps would install (and the steps
   should skip when present) or the owner should accept running those jobs on
-  `ubuntu-latest`.
+  `ubuntu-24.04`.
 
 This inventory is read from the repository, not from a run on the owned image;
 it must be rechecked by running the gates on a real owned runner.
@@ -158,7 +161,7 @@ workflows.
 
 * *Fork code.* A fork PR can contain any workflow or script. It never reaches
   owned hardware: the fork guard in the routing expression sends every fork
-  `pull_request` and `pull_request_target` job to `ubuntu-latest`, whatever the
+  `pull_request` and `pull_request_target` job to `ubuntu-24.04`, whatever the
   variable says. The test asserts this for every variable state, including a
   deleted fork, and a negative control proves the test fails without the guard.
 * *Same-repository PRs.* Anyone with write access can push a branch and run
@@ -192,7 +195,7 @@ workflows.
 . Check why Actions stopped starting jobs (billing or spending limit); this
   pilot does not fix it, it offers a way around it.
 . Set `ESTATE_RUNNER=estate-owned`, then run the gates and compare with
-  `ubuntu-latest`.
+  `ubuntu-24.04`.
 . Decide the `workflow_run`/`issues` question above, and bump the two pinned
   callers when convenient.
 . Estate-wide rollout, after the pilot.

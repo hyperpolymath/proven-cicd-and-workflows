@@ -147,7 +147,7 @@
     # so a check living there could never report the very defect it tests for.
     shell-contract: {
       name: "Composite shell contract",
-      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}",
       # The sequential mutation controls exceed five minutes on hosted runners.
       timeout-minutes: 15,
       steps: [
@@ -283,7 +283,7 @@
     # runner's Go toolchain, so this job adds no `uses:` to the actions.lock closure.
     coverage-report: {
       name: "Coverage report (non-blocking)",
-      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}",
       timeout-minutes: 20,
       continue-on-error: true,
       steps: [
@@ -320,7 +320,7 @@
     # context it reports under is unchanged.
     praxis-registry: {
       name: "SQ map against Hypatia's praxis registry",
-      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}",
       timeout-minutes: 5,
       steps: [
         {
@@ -365,7 +365,7 @@
     },
     test: {
       name: "Gate controls",
-      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}",
+      runs-on: "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}",
       timeout-minutes: 10,
       steps: [
         {

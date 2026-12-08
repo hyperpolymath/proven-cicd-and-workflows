@@ -19,9 +19,9 @@ import { join } from "node:path";
 // The fork guard compares the head repository with this repository rather than
 // reading `.fork`: a PR whose fork was deleted has head.repo == null, `.fork`
 // is then null (falsy) and would route to the owned runner, whereas
-// null != 'owner/repo' is true and keeps it on ubuntu-latest.
+// null != 'owner/repo' is true and keeps it on ubuntu-24.04.
 const EXPR =
-  "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-latest') }}";
+  "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}";
 
 const ROOT = join(import.meta.dir, "..");
 const WF = join(ROOT, ".github/workflows");
@@ -109,7 +109,7 @@ function checkAll(expr, collect) {
   // 3. the decision table, from the expression text
   for (const [label, ev, extra, fork] of CASES) {
     for (const [vl, vars] of VARS) {
-      const want = fork ? "ubuntu-latest" : vars.ESTATE_RUNNER ? vars.ESTATE_RUNNER : "ubuntu-latest";
+      const want = fork ? "ubuntu-24.04" : vars.ESTATE_RUNNER ? vars.ESTATE_RUNNER : "ubuntu-24.04";
       const got = evaluate(expr, { github: { event_name: ev, repository: ME, event: extra }, vars });
       check(got === want, `decision ${label} / ESTATE_RUNNER ${vl}: want ${want}, got ${got}`, collect);
     }
@@ -165,7 +165,7 @@ for (const m of failures) console.log(`  FAIL ${m}`);
 
 // 4. negative control: drop the fork guard; the suite must notice.
 const MUTANT = EXPR.replace(
-  "((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-latest' || ",
+  "((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || ",
   "",
 );
 if (MUTANT === EXPR) { console.log("  FAIL negative control: mutation did not apply"); process.exit(1); }
