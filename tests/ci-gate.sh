@@ -1799,8 +1799,8 @@ grep -qE '^  workflow_call:' "$WORKFLOW" && ! grep -qE '^  (push|pull_request|pu
 ! grep -qE '^[[:space:]]*secrets:' "$WORKFLOW" "$TEMPLATE" && ok "no secrets: line in the reusable or the template" || bad "a secrets: line is present"
 grep -q "event_name" "$WORKFLOW" && grep -q "workflow_run" "$WORKFLOW" && ok "ci-gate.yml checks the event" || bad "ci-gate.yml does not check the event"
 REFUSE=$(sed -n "/- name: Refuse anything/,/- name: Mark a re-run/p" "$WORKFLOW")
-grep -qE "workflow_run \| pull_request \| schedule \| workflow_dispatch\) ;;" <<<"$REFUSE" && grep -q "\*) echo .*exit 1 ;;" <<<"$REFUSE" \
-  && ok "the refusal admits exactly workflow_run, pull_request, schedule and workflow_dispatch and fails on any other event" || bad "the event refusal is not workflow_run | schedule | workflow_dispatch only"
+grep -qE "workflow_run \| pull_request \| merge_group \| schedule \| workflow_dispatch\) ;;" <<<"$REFUSE" && grep -q "\*) echo .*exit 1 ;;" <<<"$REFUSE" \
+  && ok "the refusal admits exactly workflow_run, pull_request, merge_group, schedule and workflow_dispatch and fails on any other event" || bad "the event refusal is not workflow_run | schedule | workflow_dispatch only"
 grep -qE "^      pull-requests: read" "$WORKFLOW" && ok "ci-gate.yml asks for pull-requests: read (the sweep lists open pull requests)" || bad "ci-gate.yml does not ask for pull-requests: read"
 grep -qxF '      checks: read' "$WORKFLOW" && ok "ci-gate.yml asks for checks: read (the check-runs read)" || bad "ci-gate.yml does not ask for checks: read"
 grep -q 'fetch profiles/ci-gate/join-checks.jq' "$WORKFLOW" && ok "ci-gate.yml fetches the join program from the suite" || bad "ci-gate.yml does not fetch join-checks.jq"
@@ -1847,7 +1847,7 @@ tpl_code "$TEMPLATE" | grep -qE '^  schedule:' && tpl_code "$TEMPLATE" | grep -q
 tpl_code "$TEMPLATE" | grep -qE '^  workflow_dispatch:' && ok "template has the workflow_dispatch trigger" || bad "template has no workflow_dispatch trigger"
 tpl_code "$TEMPLATE" | grep -qE '^      pull-requests: read' && ok "template grants pull-requests: read (job level)" || bad "template does not grant pull-requests: read"
 tpl_code "$TEMPLATE" | grep -qxF "$GATE_IF" && ok "template main job if: excludes pull_request and the gate's own runs, and admits in_progress only for run_attempt > 1 (exact text)" || bad "template main job if: is wrong"
-tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_code "$TEMPLATE" | grep -q 'requested' \
+tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_code "$TEMPLATE" | sed -n '/^  workflow_run:/,/^  schedule:/p' | grep -q 'requested' \
   && ok "template workflow_run types are exactly [completed, in_progress] (GitHub sends no 'requested' for a re-run, so it is not added)" || bad "template workflow_run types are not exactly [completed, in_progress]"
 tpl_code "$FX/bad-template.yml" | grep -qxF "$GATE_IF" && bad "control: the planted bad template passes the exact if:" || ok "control: the exact if: check rejects the planted bad template"
 tpl_code "$TEMPLATE" | grep -qxF '      checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"

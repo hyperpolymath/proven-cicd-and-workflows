@@ -253,3 +253,18 @@ The file must hold exactly ONE JSON document, and that document is both validate
 Controls: `tests/ci-gate-differential.sh` (38 checks; seven planted-bad evidence files that the first version accepted are refused now: null or non-string test names, two documents, a numeric entry, a non-object base, a non-numeric `red_since`; and the verdict mutations see the earlier checks fail).
 
 *Not done in this change (and not claimed):* (1) a live run of the publisher against a real repository (offline controls only); (2) re-evaluating open pull requests whose standing status begins `inherited:` when the base tip moves, so a base that turned green flips them to failure (the verdict already flips when given fresh evidence); (3) enabling `"differential": true` on proven-cicd-and-workflows and evaluating one live pull request; (4) the Gate ruleset being `strict` is read from evidence, not set here (the owner applies rulesets).
+
+== Merge queue commits
+
+A caller with `merge_group: {types: [checks_requested]}` evaluates the queue's
+aggregate commit separately from every original PR head. The event head SHA
+must equal github.sha, its head ref must be in GitHub's reserved read-only
+queue namespace, and its base must be the repository default branch. Invalid
+identities fail closed before a status is written. The queue job polls the
+same pinned profile and requires the same successful native checks; it never
+hands a queue SHA to the PR/default-head sweep. Queue admission must require
+the PR-head gate, whose normal owner-approval guard remains unchanged.
+
+Every native required-check workflow must also accept merge_group events.
+Adding only the gate event leaves it waiting for scanners or tests that
+never start. The publisher still executes no consumer or PR code.
