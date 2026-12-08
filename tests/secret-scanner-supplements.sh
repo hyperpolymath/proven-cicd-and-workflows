@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 value=$(printf '%s%s' N7cR2mQ9aB4dE6fG 8hJ1kL3pS5tV0wX2)
 count=0
 case_check() {
-    local language=$1 expected=$2 label=$3 text=$4 ignore=${5:-} actual=0 legacy=0
+    local language=$1 expected=$2 label=$3 text=$4 ignore=${5:-} actual=0 legacy=0 legacy_expected=${6:-$2}
     count=$((count+1))
     local dir="$tmp/$count"
     mkdir -p "$dir/bin" "$dir/crates/core/src"
@@ -25,7 +25,7 @@ case_check() {
     # stays inside the private temporary directory and is never printed.
     (cd "$dir" && ENFORCE_RUST_WIDE_SCAN_FROM=2026-08-21 RUST_TODAY=2026-10-30 \
         bash -e "$root/tests/fixtures/legacy-secret-scanner/$language.sh") >"$tmp/legacy.log" 2>&1 || legacy=$?
-    if [[ $actual != "$expected" || $legacy != "$expected" ]]; then
+    if [[ $actual != "$expected" || $legacy != "$legacy_expected" ]]; then
         printf 'FAIL %s: wanted=%s port=%s oracle=%s\n' "$label" "$expected" "$actual" "$legacy"
         exit 1
     fi
@@ -91,3 +91,8 @@ for language in rust shell; do
     [[ $rc == 2 ]]
     echo "ok: $language population/tool error is exit 2, not clean or not-applicable"
 done
+
+# A separate public URL must not hide a literal credential on the same line.
+case_check rust 1 'URL after a secret' "const SECRET: &str = \"$value\"; const URL: &str = \"https://example.org\";" "" 0
+case_check rust 1 'URL before a secret' "const TOKEN_URL: &str = \"https://example.org\"; const SECRET: &str = \"$value\";" "" 0
+case_check rust 0 'public URL alone' 'const TOKEN_URL: &str = "https://example.org";'
