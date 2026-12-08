@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Handover 2026-12-08: relative bench gate and event-driven CI gate hand-off
+:toc:
+
+Written at the end of a work session so that the work can resume next week. Nothing here is a claim that
+something passes unless the evidence is named.
+
+== What changed on main
+
+[cols="1,3,3"]
+|===
+|PR |What |Where it is documented
+
+|#227
+|Bench lanes (`proven / bench-<name>`) compare head against base in the same job (paired, interleaved, median ratio, fixed-seed bootstrap CI) instead of a stored absolute baseline. Absolute mode only with explicit `mode = "absolute"`.
+|`docs/PROVEN-ADOPTION.adoc` section 2, `CHANGELOG.adoc`
+
+|#229
+|Closed a fail-open hole in #227: a failing base resolver wrote an empty SHA, so base and head were the same tree. Relative records no longer feed absolute history. Integer thresholds kept; invalid settings are plan errors.
+|`CHANGELOG.adoc`, `docs/PROVEN-ADOPTION.adoc`
+
+|#234
+|`gate-pr` hands a slow-but-green pull request over to the event-driven evaluator instead of failing `gave up after N min`, only when the default branch proves a pending status blocks merge (`scripts/ci-gate-handoff.sh`). `scripts/ci-gate-handoff-audit.sh` lists, per consumer, which conditions hold.
+|`docs/CI-GATE.adoc` (the pull_request start), `CHANGELOG.adoc`
+|===
+
+== Evidence, and what it does not cover
+
+* Local, at the merged heads: `tests/ci-gate.sh` 986 passed, 0 failed; `tests/proven-bench-relative.sh` 39 passed, 0 failed; `cargo test --locked` in `tools/proven-gate` 40 passed. The mutants for the two fail-open controls were run (each control fails when its fix is reverted).
+* `tests/unit.sh` fails only in `estate-script-source` (exit 127), which also fails on `main` before these changes; not investigated.
+* NOT exercised: a real consumer bench lane (this repository defines no `[bench.*]`, so `proven / bench-*` is skipped here) and a real consumer pull request through the hand-off. The only real-runner evidence is that the pull_request gate read this repository's own default-branch caller through the contents API and answered "hand-off allowed"; the rules and branch-protection read that decides it was run only against a fake `gh` and by hand against this repository.
+* The suite's own `Composite shell contract` red was a half-merged tamper-guard change, repaired in #231, not related to either feature.
+
+== Owner actions
+
+. Bump each consumer's pin to a SHA at or after the merge of #234. `rsr-template-repo#549` stays red until its caller is bumped.
+. Run `scripts/ci-gate-handoff-audit.sh` with a token that can read the consumers (24 profiles under `profiles/ci-gate/`). Only this repository was readable when this note was written; every other row would be `?`, which means unreadable, not "no".
+. A consumer whose ruleset requires only the `gate-pr` check run (not the `CI/gate` status) keeps `gave up`: change its required context to the status. A consumer without `workflow_run` `completed` or a `schedule` in its caller keeps `gave up` too.
+
+== Next steps
+
+* Watch the first real consumer bench lane and the first hand-off after a pin bump; record the result here or in `CHANGELOG.adoc`.
+* The bench gate has no consumer-defined benches yet; `root_shape` lives in rsr-template-repo's manifest.
+* Not done and not started: nothing else is in progress.
