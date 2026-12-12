@@ -54,7 +54,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Install cargo-deny 0.20.2 (prebuilt, pinned) for the live control
-        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2.90.12
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
         with:
           tool: cargo-deny@0.20.2
       - name: Scripts parse and are shellcheck-clean
