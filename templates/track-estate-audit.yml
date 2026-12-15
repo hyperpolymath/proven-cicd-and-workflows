@@ -68,6 +68,44 @@ jobs:
           gh repo clone "$GITHUB_REPOSITORY" repo -- --quiet --depth 1 --branch "$base"
           cd repo
 
+          # >>> renamed-repos
+          # GitHub Actions does not follow a repository rename or transfer for `uses:`: a caller naming the old coordinate
+          # is rejected at creation (0 jobs, "workflow was not found"). RENAMES is config/repo-renames.json in the suite
+          # (old|new|target admitted by the estate Actions policy); tests/renamed-repo-refs.sh pins the two together and runs
+          # this block. Only the owner/repo of a line-anchored `uses:` is replaced: the path, the @ref and the rest of the
+          # line are kept. A rename whose target is NOT admitted would still be refused, so it is reported and fails this job
+          # (after any PR is opened) instead of being rewritten into another dead caller.
+          RENAMES='hyperpolymath/cicd-suite|hyperpolymath/proven-cicd-and-workflows|true
+          hyperpolymath/standards|metadatastician/standards|false'
+          renamed_changed=0 stuck=0
+          mapfile -t rfiles < <(find .github -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
+          while IFS='|' read -r old new admitted; do
+            [ -n "$old" ] || continue
+            esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
+            re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
+            for f in ${rfiles[@]+"${rfiles[@]}"}; do
+              grep -qiE "$re" "$f" || continue
+              if [ "$admitted" = true ]; then
+                sed -i -E "s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$new" | sed 's/[&#\\]/\\&/g')\\4#I" "$f"
+                echo "$f: $old -> $new"
+                renamed_changed=1
+              fi
+            done
+          done <<< "$RENAMES"
+          while IFS='|' read -r old new admitted; do
+            [ -n "$old" ] || continue
+            esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
+            re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
+            for f in ${rfiles[@]+"${rfiles[@]}"}; do
+              while IFS=: read -r n _; do
+                [ -n "$n" ] || continue
+                echo "::error file=$f,line=$n::uses: $old is a renamed repository (now $new) and a rename cannot fix it: port the workflow under an owner the estate Actions policy admits (see config/repo-renames.json in the suite)."
+                stuck=1
+              done < <(grep -niE "$re" "$f" 2>/dev/null || true)
+            done
+          done <<< "$RENAMES"
+          # <<< renamed-repos
+
           # Every caller of a cicd-suite reusable, with the SHA it pins.
           mapfile -t callers < <(grep -lE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}' .github/workflows/*.yml 2>/dev/null || true)
           if [ "${#callers[@]}" -eq 0 ]; then
@@ -82,7 +120,7 @@ jobs:
             echo "::error::could not resolve cicd-suite HEAD (got '${head}'); no pin was touched."
             exit 1
           fi
-          changed=0
+          changed=$renamed_changed
           for caller in "${callers[@]}"; do
             while IFS= read -r pinned; do
               [ -n "$pinned" ] || continue
@@ -97,18 +135,10 @@ jobs:
               sed -i -E "s#(uses:[[:space:]]*[\"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@)$pinned#\1$head#g" "$caller"
               changed=1
             done < <(grep -oE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}' "$caller" | sed 's/.*@//' | sort -u)
-            # The suite was renamed from cicd-suite on 2026-11-09. A uses: line
-            # naming the old repository startup-fails (Actions does not follow
-            # renames), so move the coordinate along with the SHA.
-            if grep -qE 'uses:[[:space:]]*["'"'"']?hyperpolymath/cicd-suite/\.github/workflows/' "$caller"; then
-              echo "$caller: hyperpolymath/cicd-suite -> hyperpolymath/proven-cicd-and-workflows"
-              sed -i -E 's#(uses:[[:space:]]*["'"'"']?)hyperpolymath/cicd-suite/\.github/workflows/#\1hyperpolymath/proven-cicd-and-workflows/.github/workflows/#' "$caller"
-              changed=1
-            fi
           done
           if [ "$changed" -eq 0 ]; then
             echo "Every cicd-suite pin is at HEAD."
-            exit 0
+            exit "$stuck"
           fi
 
           if [ -z "$WRITE_TOKEN" ]; then
@@ -125,7 +155,7 @@ jobs:
                         --jq "[.commits[] | select(.commit.author.email != \"$BOT_EMAIL\")] | length")
             if [ "$foreign" != 0 ]; then
               echo "::warning::$BRANCH carries $foreign commit(s) not made by this workflow; leaving it alone. Merge its PR or delete the branch, then re-run."
-              exit 0
+              exit "$stuck"
             fi
           fi
 
@@ -143,3 +173,4 @@ jobs:
             gh pr create --base "$base" --head "$BRANCH" \
               --title "ci(cicd-suite): track cicd-suite ${head:0:7}" --body "$body"
           fi
+          exit "$stuck"

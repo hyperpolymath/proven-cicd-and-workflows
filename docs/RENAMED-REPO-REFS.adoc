@@ -1,0 +1,48 @@
+= Renamed repositories in `uses:`
+:toc:
+
+GitHub Actions resolves `uses: owner/repo/...` by name and does *not* follow a repository rename or transfer. A caller
+that still names the old coordinate is rejected when the run is created: the workflow shows 0 jobs and the repository's
+CI is silently dead.
+
+== The map
+
+`config/repo-renames.json` (`proven/repo-renames/v1`) is the only list:
+
+[cols="3,3,1,3"]
+|===
+| from | to | admitted | note
+| `hyperpolymath/cicd-suite` | `hyperpolymath/proven-cicd-and-workflows` | yes | renamed 2026-11-09
+| `hyperpolymath/standards` | `metadatastician/standards` | *no* | the estate Actions admission policy refused this target
+  when measured (`docs/SCANNER-STARTUP-AND-PARITY.adoc`, run 41146769214), so a repoint would only trade one dead caller
+  for another. It is reported as needs-port: vendor/port the reusable under an admitted owner, as was done for
+  `scorecard-reusable` and `secret-scanner-legacy`.
+|===
+
+== Tools
+
+* `scripts/renamed-repo-refs.sh check PATH...` -- exit 0 clean, 1 found, 2 error; prints `FILE:LINE: old -> new
+  [auto-fixable|needs-port]`. `--verify-remote` additionally asks the API whether the old name redirects (fails) and the
+  new one is canonical. `--exceptions FILE` accepts reviewed, reasoned, non-stale entries (suite only).
+* `scripts/renamed-repo-refs.sh rewrite PATH...` -- repoints owner/repo of line-anchored `uses:` lines only; path, `@SHA`
+  and trailing text are kept byte-for-byte; idempotent.
+* `templates/track-estate-audit.yml` -- the weekly consumer bot carries the admitted entries between
+  `# >>> renamed-repos` markers and applies them with the pin bump; it opens its PR first, then fails the job if a
+  needs-port reference remains. `tests/rollout-renamed-refs.sh` pins the block to the map.
+* `rollout_renamed_refs.sh` -- the same across local estate clones.
+
+== Estate rollout
+
+----
+CICD_SUITE=/path/to/proven-cicd-and-workflows HYPER_REPOS=/path/to/hyper-repos \
+  ./rollout_renamed_refs.sh            # dry run: lists every stale caller, writes nothing
+CICD_SUITE=... HYPER_REPOS=... ./rollout_renamed_refs.sh --apply   # rewrites files, uncommitted
+----
+
+Review and commit per repository (signed). `standards` references remain and exit 1 until ported; use
+`--allow-unadmitted-targets` only if the policy has been widened.
+
+== Not covered
+
+Legacy allow-lists that deliberately accept the old name for already-pinned commits, `repository:` checkout lines (git
+follows the redirect), historical docs/fixtures and trailing `# cicd-suite main` comments are left as they are.

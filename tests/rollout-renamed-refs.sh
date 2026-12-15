@@ -1,0 +1,95 @@
+#!/bin/bash
+# SPDX-License-Identifier: MPL-2.0
+# Behaviour tests for rollout_renamed_refs.sh (fake estate) and the tracker's embedded rename block
+# (must equal the admitted entries of config/repo-renames.json, and must behave like the script).
+set -uo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+pass=0 fail=0
+ok(){ pass=$((pass+1)); }
+bad(){ fail=$((fail+1)); echo "FAIL: $*" >&2; }
+eq(){ [ "$2" = "$3" ] && ok || bad "$1: expected [$3] got [$2]"; }
+t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
+sha=0123456789abcdef0123456789abcdef01234567
+
+mk(){ # repo name, workflow body
+  mkdir -p "$t/estate/$1/.github/workflows"; git -C "$t/estate/$1" init -q 2>/dev/null
+  printf '%s\n' "$2" > "$t/estate/$1/.github/workflows/ci.yml"
+}
+mk old   "jobs:
+  a:
+    uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$sha # cicd-suite main"
+mk clean "jobs:
+  a:
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$sha"
+mk std   "jobs:
+  a:
+    uses: hyperpolymath/standards/.github/workflows/y.yml@$sha"
+mkdir -p "$t/estate/not-a-repo/.github"
+cp "$t/estate/old/.github/workflows/ci.yml" "$t/estate/old.orig"
+
+export HYPER_REPOS="$t/estate" CICD_SUITE="$root"
+out=$("$root/rollout_renamed_refs.sh" 2>&1); eq "dry run exits 1 on stale" "$?" 1
+grep -q "== $t/estate/old" <<<"$out" && ok || bad "dry run names old"
+grep -q "== $t/estate/clean" <<<"$out" && bad "clean repo listed" || ok
+cmp -s "$t/estate/old/.github/workflows/ci.yml" "$t/estate/old.orig" && ok || bad "dry run modified a file"
+
+out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "apply exits 1 while standards needs a port" "$?" 1
+grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$sha # cicd-suite main" "$t/estate/old/.github/workflows/ci.yml" && ok || bad "old not rewritten with SHA kept"
+grep -q "hyperpolymath/standards/" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "unadmitted target rewritten without opt-in"
+grep -q "NEEDS-PORT\|need a port" <<<"$out" && ok || bad "no needs-port report"
+[ -z "$(git -C "$t/estate/old" log 2>/dev/null)" ] && ok || bad "script committed something"
+
+out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "second apply: only standards remains" "$?" 1
+grep -q "== $t/estate/old" <<<"$out" && bad "idempotency: old re-listed" || ok
+"$root/rollout_renamed_refs.sh" --apply --allow-unadmitted-targets >/dev/null 2>&1; eq "apply with opt-in finishes" "$?" 0
+grep -q "metadatastician/standards/.github/workflows/y.yml@$sha" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "standards not repointed with opt-in"
+"$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "clean estate dry run exits 0" "$?" 0
+
+# the suite clone itself is skipped
+mkdir -p "$t/self/.github/workflows" && git -C "$t/self" init -q
+cp "$t/estate/old.orig" "$t/self/.github/workflows/ci.yml"
+cp -r "$root/scripts" "$root/config" "$t/self/" 2>/dev/null
+HYPER_REPOS="$t" CICD_SUITE="$t/self" "$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "suite clone skipped" "$?" 0
+CICD_SUITE="$t/none" "$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "missing suite exits 2" "$?" 2
+"$root/rollout_renamed_refs.sh" --bogus >/dev/null 2>&1; eq "bad flag exits 2" "$?" 2
+
+# tracker embedded block: drift against the map, then behaviour
+tpl="$root/templates/track-estate-audit.yml"
+blk=$(awk '/# >>> renamed-repos/{f=1} f{print} /# <<< renamed-repos/{f=0}' "$tpl" | sed 's/^          //')
+[ -n "$blk" ] && ok || bad "marker block missing"
+embedded=$(sed -n "/^RENAMES='/,/'\$/p" <<<"$blk" | sed "s/^RENAMES='//; s/'\$//" | sed 's/^ *//' | sort)
+want=$(jq -r '.renames[] | select(.target_admitted != null) | "\(.from)|\(.to)|\(.target_admitted)"' "$root/config/repo-renames.json" | sort)
+eq "tracker map equals config/repo-renames.json" "$embedded" "$want"
+
+fx="$t/fx"; mkdir -p "$fx/.github/workflows" "$fx/.github/actions/z"
+cat > "$fx/.github/workflows/a.yml" <<Y
+jobs:
+  a:
+    uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$sha # keep
+  b:
+    uses: "HyperPolymath/CICD-Suite/.github/workflows/q.yml@$sha"
+  c:
+    uses: hyperpolymath/cicd-suite-extras/.github/workflows/x.yml@$sha
+  d:
+    uses: hyperpolymath/standards/.github/workflows/y.yml@$sha
+Y
+printf 'runs:\n  using: composite\n  steps:\n    - uses: hyperpolymath/cicd-suite/actions/k@%s\n' "$sha" > "$fx/.github/actions/z/action.yml"
+runblk(){ (cd "$fx" && set +e; eval "$blk"; echo "changed=$renamed_changed stuck=$stuck") 2>&1; }
+r=$(runblk)
+grep -q "changed=1 stuck=1" <<<"$r" && ok || bad "tracker block result: $r"
+grep -q "::error file=.github/workflows/a.yml,line=9::" <<<"$r" && ok || bad "stuck standards ref not annotated: $r"
+grep -c "proven-cicd-and-workflows" "$fx/.github/workflows/a.yml" | grep -qx 2 && ok || bad "tracker rewrote wrong count"
+grep -q "proven-cicd-and-workflows/.github/workflows/x.yml@$sha # keep" "$fx/.github/workflows/a.yml" && ok || bad "tracker lost SHA/comment"
+grep -q "uses: \"hyperpolymath/proven-cicd-and-workflows/.github/workflows/q.yml@$sha\"" "$fx/.github/workflows/a.yml" && ok || bad "tracker mixed-case/quoted not rewritten"
+grep -q "cicd-suite-extras" "$fx/.github/workflows/a.yml" && ok || bad "tracker touched cicd-suite-extras"
+grep -q "proven-cicd-and-workflows/actions/k@$sha" "$fx/.github/actions/z/action.yml" && ok || bad "tracker missed composite action"
+sum1=$(find "$fx" -type f | sort | xargs cat | sha256sum)
+r2=$(runblk); grep -q "changed=0 stuck=1" <<<"$r2" && ok || bad "tracker not idempotent: $r2"
+eq "second run changes nothing" "$(find "$fx" -type f | sort | xargs cat | sha256sum)" "$sum1"
+# the tracker must still be valid YAML and its script valid bash
+if command -v yq >/dev/null && yq --version 2>&1 | grep -q mikefarah; then
+  yq '.' "$tpl" >/dev/null && ok || bad "tracker not valid yaml"
+fi
+
+echo "rollout-renamed-refs: $pass passed, $fail failed"
+[ "$fail" -eq 0 ]

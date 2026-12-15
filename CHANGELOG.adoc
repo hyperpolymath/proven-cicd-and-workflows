@@ -3,6 +3,22 @@
 
 == Unreleased
 
+=== Fixed: callers of renamed repositories (2026-12-15)
+
+* GitHub Actions does not follow a repository rename: a `uses:` naming `hyperpolymath/cicd-suite` (now
+  `hyperpolymath/proven-cicd-and-workflows`) or `hyperpolymath/standards` (now `metadatastician/standards`) is rejected at
+  creation with 0 jobs. The renames are declared once in `config/repo-renames.json`.
+* `scripts/renamed-repo-refs.sh check` fails on any line-anchored `uses:` naming a mapped repository (`--verify-remote`
+  also checks the canonical name against the API redirect); `rewrite` repoints owner/repo only, keeping the path, the
+  `@SHA` and the rest of the line, idempotently. A rename whose target the estate admission policy refuses (`standards`) is
+  reported as needs-port instead of being rewritten into another dead caller (`--allow-unadmitted-targets` overrides).
+* `templates/track-estate-audit.yml` now rewrites admitted renames in the consumer's workflows and fails the job when a
+  needs-port reference remains. `rollout_renamed_refs.sh` does the same across the local estate clones (dry run by default).
+* Suite-internal old-name references fixed (`docs/GOVERNANCE-AND-SONAR-REPAIR.adoc`,
+  `scripts/generate-lock-recovery-candidate.sh`); one reviewed exception remains in `config/renamed-repo-exceptions.json`
+  (`spark-gate.yml` -> the dead nested standards reusable).
+* See `docs/RENAMED-REPO-REFS.adoc`.
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
