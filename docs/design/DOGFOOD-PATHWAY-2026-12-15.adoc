@@ -1,0 +1,154 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Dogfood pathway: expired waiver as a supervised failure specimen
+:toc: macro
+
+toc::[]
+
+== Purpose
+
+Jonathan's pathway, 15/12/2026: keep a real failure long enough to learn its
+nature, then fix it properly. The specimen is this repository's Rust
+smoke/p2p waiver expiry, which made `proven / plan` and its aggregator
+`proven / verdict` fail on otherwise unrelated pull requests, including the
+dogfood-guard pilot #252. No silent waiver extension, red merge, or bypass is
+part of this pathway.
+
+The aim is a premier, inspectable model of proven gating: this repository
+dogfoods first, cicd-squabbler learns the local nuisance patterns, Hypatia
+learns the global neural and symbolic refinement, and everybody can look in
+at the same evidence chain. Attention moves in sequence; it does not jump.
+
+== Evidence already in hand
+
+* `.proven.toml` carried `[categories.smoke.rust.waiver]` and
+  `[categories.p2p.rust.waiver]`, both `until = "2026-12-10"`, because no Rust
+  smoke or p2p test existed yet.
+* `tools/proven-gate/src/detect.rs` fails closed: an expired waiver is a named
+  `waiver-expired` plan error. The expiry date itself is inclusive
+  (`exp < today` is the failure condition); the day after fails.
+* #252 at `a56f1a89`: 31 checks, 21 success, 5 skipped, 2 failure
+  (`proven / plan`, `proven / verdict`), 3 in progress, 0 reviews. The same
+  two failures appear on #250, and #251 has them plus `gate-pr / CI gate`, so
+  they are inherited from main, not introduced by the dogfood guard.
+* Root `tests/smoke.sh` and `tests/p2p.sh` already exercise the shell seams.
+  Simply deleting the waivers would relabel those same shell scripts as
+  smoke-rust and p2p-rust through convention-file precedence: a duplicate
+  witness, not new Rust evidence.
+
+== Failure taxonomy
+
+[cols="1,2,2",options="header"]
+|===
+|Class |Specimen reading |Required response
+
+|Temporal / warrant expiry
+|The waiver was a time-boxed warrant. It did not become false because code
+changed; its support expired. Plan and verdict are one root cause with two
+surfaces, not two independent defects.
+|Replace support with executed tests or obtain an explicit new warrant.
+Never silently extend.
+
+|Duplicate witness
+|Convention precedence would count shell smoke/p2p again under Rust labels.
+|Declare per-language Rust commands and count each witness once.
+
+|Inherited vs introduced
+|#250/#251/#252 share the failure; the pilot did not introduce it.
+|Attribute to main, fix at source, then rebase or rerun dependents.
+
+|Boundary semantics
+|`until` is inclusive, but the old unit test checked only before and after.
+Invalid dates and empty reasons are named `waiver-invalid`.
+|Pin day-before, expiry-day, day-after, and invalid cases in executed tests.
+
+|Aggregation inflation
+|`proven / verdict` repeats the plan failure as an aggregator.
+|Report root-cause denominator separately from check denominator.
+
+|Supervision gap
+|No lead-time warning turned an approaching expiry into owned work before it
+blocked unrelated PRs.
+|Hypatia/squabbler should surface expiring warrants before expiry, with owner
+and replacement evidence named.
+|===
+
+== Boundary cases now executed
+
+`tools/proven-gate/tests/smoke.rs` is the Rust smoke lane:
+
+* the shipped binary plans this repository, with smoke-rust and p2p-rust jobs
+  and an empty waiver list;
+* a waiver passes on 2026-12-09 and on its expiry day 2026-12-10;
+* the same waiver fails closed on 2026-12-11 with `waiver-expired` named;
+* an empty reason and non-ISO date fail as `waiver-invalid`.
+
+`tools/proven-gate/tests/p2p.rs` is the Rust p2p lane:
+
+* a planned command crosses the planner-to-runner seam and leaves a receipt;
+* an expired smoke/rust waiver refuses the plan before execution, and the
+  command's receipt file is absent.
+
+Falsifiers: if the expiry day fails, if the day after passes, if this
+repository's plan still lists a waiver, if smoke-rust/p2p-rust commands point
+at the shell convention scripts, or if a refused plan executes, the fix is
+wrong and must not merge.
+
+== Pathway, owners, and evidence gates
+
+[cols="1,2,2,2",options="header"]
+|===
+|Step |Owner |Work |Evidence gate to proceed
+
+|1. Specimen
+|proven-cicd
+|This report plus the boundary tests above. Keep the failure legible until
+the replacement evidence exists.
+|Named root cause, denominator, boundary cases, and falsifiers recorded.
+
+|2. Proper fix
+|proven-cicd
+|Remove both expired waivers; declare real Rust smoke/p2p commands.
+|Plan ok with `waivers: []`; smoke-rust and p2p-rust execute non-zero Rust
+tests; no other required check regresses.
+
+|3. Pilot release
+|proven-cicd, Jonathan review
+|Merge the fix under the rules, then rerun or rebase #252 dogfood guard.
+|#252 plan/verdict clear for the inherited reason; remaining failures, if
+any, are separately attributed. No red merge.
+
+|4. Local training
+|cicd-squabbler
+|Learn the nuisance patterns: expiring warrants, duplicate witnesses,
+aggregator inflation, inherited-vs-introduced attribution, convention
+precedence relabelling.
+|Squabbler checks reproduce each pattern on fixtures and stay silent on the
+sound controls; its own dogfood issue #197 remains the local gate.
+
+|5. Global refinement
+|Hypatia
+|Encode consonance cases: expired warrant, duplicate witness, placeholder
+or convention script counted as language evidence, exact retraction of
+dependent verdicts, and diachronic repository identity across waiver expiry.
+Neural components may nominate and demote; symbolic rules decide. Errors are
+evidence with typed, warranted, expiring dismissal, never flat dismissal.
+|Cases fail closed in fixtures; support sets name the waiver, test receipt,
+and aggregator separately; retracting the waiver retracts exactly its
+dependent verdicts.
+
+|6. Everybody look-in
+|Jonathan, Joshua when back, maintainers
+|One visible chain from specimen to fix to squabbler rule to Hypatia case.
+Joshua's review is batched while he is away to 08/01/2027; work does not
+block on him where rules allow.
+|Each step links its predecessor and its receipt; no step claims green,
+proven, or merged beyond its evidence.
+|===
+
+== Long-term rule
+
+A waiver is a warrant with an expiry, not a pass. Before expiry it must either
+be replaced by executed evidence or renewed explicitly by its owner with a
+new reason and date. After expiry it blocks, by design. The learning loop is
+successful only if the next expiring warrant becomes owned work before it
+becomes somebody else's red pull request.
