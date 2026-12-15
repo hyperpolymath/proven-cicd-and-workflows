@@ -207,7 +207,9 @@ api_list() {
   echo '[]' > "$acc"
   while :; do
     api_request GET "$path&page=$page" || { rc=$?; rm -f "$acc"; return "$rc"; }
-    jq -e "$sel | type == \"array\"" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
+    # -s and length == 1, not -e alone: jq 1.6 exits 0 for -e on EMPTY input (1.7+ exits 4), so an empty or
+    # whitespace-only 2xx body would otherwise count as a valid, empty page and the list as complete.
+    jq -es "length == 1 and (.[0] | ($sel | type == \"array\"))" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
     jq -cs ".[0] + (.[1] | $sel)" "$acc" "$API_BODY" > "$acc.n" && mv "$acc.n" "$acc" || { rm -f "$acc"; return 1; }
     if ((page == 1)); then
       # shellcheck disable=SC2034
