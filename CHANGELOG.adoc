@@ -3,6 +3,16 @@
 
 == Unreleased
 
+=== Changed: the suite is merge-queue ready (owner ruling 2026-12-15)
+
+* The suite's own `ci-gate-caller.yml` now runs on `merge_group: types: [checks_requested]`, as its template already
+  did, and `tests/ci-gate-merge-group.sh` fails if its triggers drift from the template's (apart from the documented
+  `workflow_run` list) or if either caller's `gate` job would skip a merge_group event.
+* The five native workflows its gate waits on (`main-estate-audit.yml`, `proven-lock-gate.yml`, `secret-scanner.yml`,
+  `secret-scanner-self-test.yml`, `secret-scanner-legacy.yml`) run on `merge_group` too. `proven-lock-gate.yml` moved
+  from the 0.3.2 to the 0.3.3 stamped template by the applier's rewrite (its `PROVEN_SHA` now names the commit whose
+  template is installed). `tests/queue-ready-workflows.sh` pins the five and fails on planted queue hazards.
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`

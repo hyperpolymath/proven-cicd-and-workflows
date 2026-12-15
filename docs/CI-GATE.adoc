@@ -269,6 +269,20 @@ Every native required-check workflow must also accept merge_group events.
 Adding only the gate event leaves it waiting for scanners or tests that
 never start. The publisher still executes no consumer or PR code.
 
+The five native workflows the suite's own gate waits on (its profile's workflows: `main-estate-audit.yml`,
+`proven-lock-gate.yml`, `secret-scanner.yml`, `secret-scanner-self-test.yml`, `secret-scanner-legacy.yml`) each carry a
+`merge_group` trigger, and `tests/queue-ready-workflows.sh` asserts, from the profile, that none of them has a `paths`
+filter (GitHub ignores it on a queue run), an `if:` keyed on the pull request (a skipped required job reads as
+passing), a range or base taken from `pull_request.*`, `github.base_ref` or `github.head_ref` (empty on a queue run),
+or a concurrency group that is constant or keyed on the PR rather than the ref. `proven-lock-gate.yml` is a stamped
+copy: it takes the trigger from the published template through the applier's rewrite (template at the commit that
+`PROVEN_SHA` names), never by hand. Their callees were read, not assumed: the pinned secret-scanner reusable checks out
+`pull_request.head.sha || github.sha` and scans fully on every event except a fast-pr pull request, and
+`actions/secret-scan-check/check.sh` refuses a range scan without a valid 40-hex base, so a queue run cannot scan
+nothing and pass (controls in `actions/secret-scan-check/test.sh`). Known gap, not closed here: `check.sh` applies its
+trusted-base configuration (the base tree's `.gitleaksignore` and extended config) only to `pull_request`, so a queue
+run scans with the queue commit's own; closing it needs a scanner change and a pin bump.
+
 The suite's own caller (`.github/workflows/ci-gate-caller.yml`) carries the same `merge_group` trigger as
 `templates/ci-gate-caller.yml`. `tests/ci-gate-merge-group.sh` fails if its `on:` triggers drift from the
 template's (the only documented difference is the `workflow_run` workflow list), and it evaluates both callers' `if:`
