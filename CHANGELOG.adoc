@@ -3,6 +3,18 @@
 
 == Unreleased
 
+=== Fixed: a queued commit could relax its own secret scan
+
+* `actions/secret-scan-check/check.sh` took the scanner's rules (the ignore file and the configuration it extends) from
+  the trusted base only for `pull_request`. On `merge_group` it used the queued commit's own, so a queued commit could
+  allowlist its own planted secret. It now treats a queue commit like a pull request, with the base from
+  `github.event.merge_group.base_sha` (`MG_BASE`) and the head from `merge_group.head_sha` (`MG_HEAD`, passed by
+  `secret-scanner-reusable.yml`). Fail closed (exit 2): an empty, malformed or missing base; a base that is not an
+  ancestor of the queue commit; an event head that is not the checked-out commit.
+* Not in effect for any caller until `secret-scanner.yml`'s pin moves to a commit containing this on `main`: the pin
+  must be a commit already published on suite main (`scripts/verify-published-scanner-pin.sh`), so the bump is a
+  second pull request after this one merges.
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`

@@ -49,7 +49,8 @@ expect() {
     local expected=$1 label=$2 rc=0
     : > "$tmp/receipt"
     GITHUB_OUTPUT="$tmp/receipt" HEAD_SHA=$(git -C "$SUBJECT" rev-parse HEAD) PR_HEAD=$(git -C "$SUBJECT" rev-parse HEAD) \
-        PR_BASE=${PR_BASE:-$BASE_SHA} bash "$root/actions/secret-scan-check/check.sh" >"$tmp/output" 2>&1 || rc=$?
+        PR_BASE=${PR_BASE:-$BASE_SHA} MG_BASE=${MG_BASE-$BASE_SHA} MG_HEAD=${MG_HEAD-$(git -C "$SUBJECT" rev-parse HEAD)} \
+        bash "$root/actions/secret-scan-check/check.sh" >"$tmp/output" 2>&1 || rc=$?
     if [[ $rc != "$expected" ]]; then cat "$tmp/output"; echo "FAIL $label: wanted $expected got $rc"; exit 1; fi
     echo "ok: $label"
 }
@@ -95,6 +96,19 @@ CONFIG
 commit
 GITHUB_EVENT_NAME=pull_request REQUIRE_TRUSTED_CONFIG=1 SCAN_MODE=full expect 1 'PR full scan uses base config and extension'
 GITHUB_EVENT_NAME=pull_request REQUIRE_TRUSTED_CONFIG=1 SCAN_MODE=pr-range expect 1 'PR range scan uses base config and extension'
+# merge_group: a queued commit gets the same trusted base as a pull request (MG_BASE = merge_group.base_sha), so it cannot
+# relax the scan that judges it. The push control shows the queue result above really is the trusted base at work.
+GITHUB_EVENT_NAME=merge_group SCAN_MODE=full expect 1 'queue full scan uses base config and extension (a queued commit cannot allowlist its own planted secret)'
+# (only the real detector honours an allowlist; the stand-in gives shell/control-flow evidence only)
+if [[ $GITLEAKS_BIN != "$tmp/gitleaks" ]]; then
+    GITHUB_EVENT_NAME=push SCAN_MODE=full expect 0 'control: the same commit under a push event keeps its own allowlist (merged code is trusted)'
+fi
+echo 'untrusted suppression' >>"$SUBJECT/.gitleaksignore"
+GITHUB_EVENT_NAME=merge_group SCAN_MODE=full expect 2 'queue: a new ignore file added by the queued commit is refused'
+if [[ $GITLEAKS_BIN != "$tmp/gitleaks" ]]; then
+    GITHUB_EVENT_NAME=push SCAN_MODE=full expect 0 'control: the same ignore file under a push event is not refused'
+fi
+rm "$SUBJECT/.gitleaksignore"
 echo 'untrusted suppression' >>"$SUBJECT/.gitleaksignore"
 GITHUB_EVENT_NAME=pull_request SCAN_MODE=full expect 2 'changed PR ignore file refused'
 rm "$SUBJECT/.gitleaksignore"
@@ -126,6 +140,19 @@ grep -q 'supplement=shell exit=1' "$tmp/output"
 grep -q '^shell_status=1$' "$tmp/receipt"
 fixture wrongbase
 BASE_SHA=0000000000000000000000000000000000000000 SCAN_MODE=pr-range expect 2 'missing base refuses a verdict'
+# merge_group: an unresolvable trusted base refuses, it never falls back to the queued commit's own rules.
+GITHUB_EVENT_NAME=merge_group MG_BASE= SCAN_MODE=full expect 2 'queue: an EMPTY trusted base refuses a verdict'
+GITHUB_EVENT_NAME=merge_group MG_BASE=not-a-sha SCAN_MODE=full expect 2 'queue: a malformed trusted base refuses a verdict'
+GITHUB_EVENT_NAME=merge_group MG_BASE=0000000000000000000000000000000000000000 SCAN_MODE=full expect 2 'queue: a trusted base that is not in the checkout refuses a verdict'
+GITHUB_EVENT_NAME=merge_group MG_HEAD=1111111111111111111111111111111111111111 SCAN_MODE=full expect 2 'queue: an event head that is not the checked-out commit refuses a verdict'
+GITHUB_EVENT_NAME=merge_group MG_HEAD= SCAN_MODE=full expect 2 'queue: an EMPTY event head refuses a verdict'
+git -C "$SUBJECT" checkout -q -b side
+echo side >"$SUBJECT/side.txt"
+commit
+SIDE_SHA=$(git -C "$SUBJECT" rev-parse HEAD)
+git -C "$SUBJECT" checkout -q -
+GITHUB_EVENT_NAME=merge_group MG_BASE="$SIDE_SHA" SCAN_MODE=full expect 2 'queue: a base that is not an ancestor of the queue commit refuses a verdict'
+GITHUB_EVENT_NAME=pull_request PR_BASE="$SIDE_SHA" SCAN_MODE=full expect 0 'control: a pull request may legitimately be behind its base (no ancestry requirement)'
 echo mismatch >"$SUBJECT/.gitleaks-estate.toml"
 SCAN_MODE=full expect 2 'conflicting baseline refuses a verdict'
 rm "$SUBJECT/.gitleaks-estate.toml"
