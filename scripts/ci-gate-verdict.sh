@@ -67,8 +67,8 @@ done
 [[ -f $profile && -f $jobs && -f $wruns ]] || fail 'ci-gate: an input file is missing'
 bash "$ROOT/scripts/validate-ci-gate-profile.sh" "$profile" "$repository" "$context" >/dev/null 2>&1 \
   || fail 'ci-gate: profile missing, malformed, for another repository, or names the gate itself'
-jq -e 'type == "array"' "$jobs" >/dev/null 2>&1 || fail 'ci-gate: jobs are not a JSON array'
-jq -e 'type == "array"' "$wruns" >/dev/null 2>&1 || fail 'ci-gate: workflow runs are not a JSON array'
+jq -es 'length == 1 and (.[0] | type == "array")' "$jobs" >/dev/null 2>&1 || fail 'ci-gate: jobs are not a JSON array'
+jq -es 'length == 1 and (.[0] | type == "array")' "$wruns" >/dev/null 2>&1 || fail 'ci-gate: workflow runs are not a JSON array'
 
 keptf=$(mktemp) || fail 'ci-gate: cannot create a temporary file'
 trap 'rm -f "$keptf"' EXIT
