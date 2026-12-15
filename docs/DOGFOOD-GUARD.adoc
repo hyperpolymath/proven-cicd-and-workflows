@@ -1,0 +1,7 @@
+= Dogfood Guard (proven pilot)
+Fail-closed, reusable estate dogfooding check: root `*_chora.deed` present and
+well-formed-ish, legacy `.a2ml` warned (deprecated), K9 contracts carry marker.
+Replaces copy-pasted dogfood-gate detection steps (339 copies estate-wide at
+2026-12-15 census) with one tested component. Positive control: missing deed
+fails. Negative control: sound deed (+marked K9) passes. Rollout: pin in
+dogfood-gate.yml caller; keep deed-ecosystem/K9 validators for deep validation.
