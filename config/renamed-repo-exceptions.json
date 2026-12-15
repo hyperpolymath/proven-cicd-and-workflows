@@ -1,0 +1,12 @@
+{
+  "schema": "proven/repo-renames-exceptions/v1",
+  "note": "References in THIS repository that name a renamed repo and cannot be fixed by renaming. Reviewed, each with its reason; a stale entry fails the check, so the list can only shrink. Not shipped to consumers: they run the check without a ledger.",
+  "exceptions": [
+    {
+      "file": ".github/workflows/spark-gate.yml",
+      "from": "hyperpolymath/standards",
+      "match": "spark-theatre-gate.yml@",
+      "reason": "The SPARK gate's `theatre` job nests hyperpolymath/standards' spark-theatre-gate.yml. That coordinate is dead (the repository moved to metadatastician/standards) and repointing is refused by the estate admission policy (docs/SCANNER-STARTUP-AND-PARITY.adoc, run 41146769214), so every caller of spark-gate.yml has been failing at creation. It needs the theatre check ported under an admitted owner (as creusot-check has a local theatre phase); that is feature work, not a rename, and is tracked as an open owner item."
+    }
+  ]
+}
