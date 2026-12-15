@@ -100,6 +100,28 @@ cases() {
   api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a 5xx on page 1 is unavailable (2)" "$RC" 2
   reset; resp 403 Forbidden '{"message":"Resource not accessible by integration"}' 'X-Ratelimit-Remaining: 4000'
   api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a permissions 403 is a real error (1)" "$RC" 1
+  echo "== an empty or non-single-document 2xx body is never a page (jq 1.6: -e on empty input exits 0, not 4) =="
+  # A stand-in with jq 1.6's one relevant difference: `jq -e FILTER FILE` over an input with no document exits 0
+  # (1.7+ exits 4). Everything else is the real jq. With it the guard is exercised whatever jq the runner ships.
+  mkdir -p "$WORK/jq16"
+  printf '#!/usr/bin/env bash\nif [[ $1 == -e && -z $(tr -d "[:space:]" < "${@: -1}" 2> /dev/null) ]]; then exit 0; fi\nexec %q "$@"\n' "$(command -v jq)" > "$WORK/jq16/jq"; chmod +x "$WORK/jq16/jq"
+  JQ16=(PATH="$WORK/jq16:$WORK/bin:$PATH")
+  "$WORK/jq16/jq" -e . /dev/null; chk "the stand-in answers like jq 1.6: -e over an empty file exits 0" "$?" 0
+  for body in '' '   ' '[1]
+[2]' '{"items":[1]}[3]'; do
+    label=$(printf '%s' "$body" | tr '\n' '+'); label=${label:-empty}
+    reset; resp 200 OK "$body"
+    api 'api_list "repos/o/r/l?per_page=1" .items'; chk "api_list: a 200 whose body is '$label' is not a page (1), no list on stdout" "$RC/$(grep -c '^\[' <<< "$OUT")" "1/0"
+    reset; resp 200 OK "$body"
+    ENVV=("${JQ16[@]}"); api 'api_list "repos/o/r/l?per_page=1" .items'; ENVV=()
+    chk "api_list under the jq 1.6 stand-in: a 200 whose body is '$label' is not a page (1)" "$RC/$(grep -c '^\[' <<< "$OUT")" "1/0"
+  done
+  reset; resp 200 OK '{"items":[1,2]}'
+  ENVV=("${JQ16[@]}"); api 'api_list "repos/o/r/l?per_page=2" .items'; ENVV=()
+  chk "api_list under the jq 1.6 stand-in: a genuine page is still a page" "$RC/$(jq -c . <<< "$OUT")" "0/[1,2]"
+  reset; resp 200 OK '{"items":[]}'
+  ENVV=("${JQ16[@]}"); api 'api_list "repos/o/r/l?per_page=2" .items'; ENVV=()
+  chk "api_list under the jq 1.6 stand-in: a genuine empty page is an empty list, not a failure" "$RC/$(jq -c . <<< "$OUT")" "0/[]"
 
   echo "== api_list sets API_TOTAL from the first page's total_count =="
   for spec in '{"total_count":7,"items":[1]}:7' '{"total_count":0,"items":[]}:0' '{"items":[1]}:' '{"total_count":"7","items":[1]}:' '{"total_count":null,"items":[1]}:' '{"total_count":-1,"items":[1]}:' '{"total_count":1.5,"items":[1]}:'; do
@@ -386,6 +408,7 @@ mutant "a real error is not unavailable" '    API_ERR="HTTP $API_CODE"
     cat "$raw.err" >&2
     return 2'
 mutant "api_list keeps the unavailable code" '|| { rc=$?; rm -f "$acc"; return "$rc"; }' '|| { rm -f "$acc"; return 1; }'
+mutant "an empty page is not a list (jq 1.6 -e accepts empty input)" 'jq -es "length == 1 and (.[0] | ($sel | type == \"array\"))" "$API_BODY"' 'jq -e "$sel | type == \"array\"" "$API_BODY"'
 mutant "API_TOTAL is read from the first page" 'if ((page == 1)); then' 'if false; then'
 mutant "API_TOTAL must be a count" 'if type == "number" and . >= 0 and . == floor then tostring else empty end' 'tostring'
 mutant "the budget is read as decimal" 'API_RETRY_BUDGET_SECONDS=$((10#$API_RETRY_BUDGET_SECONDS)); ' ''
@@ -402,7 +425,7 @@ mutant "a 2xx GET body is cached" 'cp "$API_BODY_RAW" "$API_CACHE/$key.body" \' 
 mutant "a 304 needs a cached body" '[[ $method == GET && -f $API_CACHE/$key.body ]] || return 1' 'touch "$API_CACHE/$key.body"'
 mutant "rel=next drives the walk" '[[ $API_LINK == *'"'"'rel="next"'"'"'* ]] || break' 'break'
 mutant "the page cap" '((page <= API_MAX_PAGES))' '((page <= 999))'
-mutant "a page must be an array" 'jq -e "$sel | type == \"array\"" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }' 'true'
+mutant "a page must be an array" 'jq -es "length == 1 and (.[0] | ($sel | type == \"array\"))" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }' 'true'
 mutant "config is validated" '&& $API_MAX_PAGES =~ ^[1-9][0-9]{0,5}$ ]]' ']]'
 mutant "the attempt cap is validated" '&& $API_MAX_ATTEMPTS =~ ^[1-9][0-9]?$' '&& 1 == 1'
 mutant "the body split keeps blank lines" 'if ($0 == "") { if (seen) done = 1; next }' 'if ($0 == "") next'

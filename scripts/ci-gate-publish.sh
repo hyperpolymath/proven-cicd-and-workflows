@@ -223,7 +223,7 @@ fetch_runs() { # -> $WORK/workflow-runs.json (every page); 2 = unavailable or in
   INCOMPLETE=0
   api_list "repos/$REPO/actions/runs?head_sha=$HEAD_SHA&per_page=100" '.workflow_runs' \
     > "$WORK/workflow-runs.json.new" || return $?
-  jq -e 'type == "array"' "$WORK/workflow-runs.json.new" > /dev/null || return 1
+  jq -es 'length == 1 and (.[0] | type == "array")' "$WORK/workflow-runs.json.new" > /dev/null || return 1
   snapshot_checked "$WORK/workflow-runs.json.new" 'the workflow runs' '' || { rc=$?; ((rc != 2)) || INCOMPLETE=1; return "$rc"; }
   mv "$WORK/workflow-runs.json.new" "$WORK/workflow-runs.json"
 }
@@ -233,7 +233,7 @@ fetch_checks() { # -> $WORK/check-runs.json (every page, filter=latest); 2 = una
   INCOMPLETE=0
   api_list "repos/$REPO/commits/$HEAD_SHA/check-runs?filter=latest&per_page=100" '.check_runs' \
     > "$WORK/check-runs.json.new" || return $?
-  jq -e 'type == "array"' "$WORK/check-runs.json.new" > /dev/null || return 1
+  jq -es 'length == 1 and (.[0] | type == "array")' "$WORK/check-runs.json.new" > /dev/null || return 1
   snapshot_checked "$WORK/check-runs.json.new" 'the check runs' '.check_suite.id // empty' || { rc=$?; ((rc != 2)) || INCOMPLETE=1; return "$rc"; }
   mv "$WORK/check-runs.json.new" "$WORK/check-runs.json"
 }

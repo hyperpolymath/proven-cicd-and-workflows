@@ -11,15 +11,14 @@ reason = "scripts/coverdata-to-lcov.exs is a single standalone script, not a mix
 [languages.ignore.idris2]
 reason = "the Idris2 kernels (*.ipkg) build and run in assurance-kernel.yml and proven-lock-gate, which install the Idris2 toolchain; the umbrella cannot provision idris2 in release 0.1"
 
-# Rust: tools/proven-gate carries the real unit tests (unit runs there); it has no smoke
-# or p2p tests yet, and actions/creusot-check/source-facts has none on main (#162 adds them).
-# Visible, expiring waivers, not N/A.
-[categories.smoke.rust.waiver]
-reason = "no Rust smoke or p2p test yet; hyperpolymath/proven-cicd-and-workflows#162 and the proven-gate crate follow"
-until = "2026-12-10"
-[categories.p2p.rust.waiver]
-reason = "no Rust smoke or p2p test yet; hyperpolymath/proven-cicd-and-workflows#162 and the proven-gate crate follow"
-until = "2026-12-10"
+# Rust smoke/p2p are real integration lanes in the proven-gate crate. They are
+# declared per language so the root shell convention scripts are not counted a
+# second time under a Rust label. No waiver remains: the former smoke/p2p
+# waivers expired on 2026-12-10 and are replaced by executed tests.
+[categories.smoke.rust]
+command = "cargo test --manifest-path tools/proven-gate/Cargo.toml --locked --test smoke"
+[categories.p2p.rust]
+command = "cargo test --manifest-path tools/proven-gate/Cargo.toml --locked --test p2p"
 
 # Taxonomy census (W49 S10; docs/design/CI-PROGRAMME-2026-W49.adoc 1.4). All 18 categories of the standards
 # list are declared. This declares what the repository claims, it is not proof: `enforced` means a gate here
