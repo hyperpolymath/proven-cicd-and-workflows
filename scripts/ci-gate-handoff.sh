@@ -53,7 +53,7 @@ if gh api -H 'Accept: application/vnd.github.raw' "repos/$REPO/contents/$path?re
   # Convert to JSON, then judge it with jq: the two yq flavours (mikefarah v4 on the runners, the python wrapper
   # elsewhere) differ in their expression dialects but both can print the document as JSON.
   json=$(yq -o=json '.' "$tmp/caller.yml" 2> /dev/null || yq '.' "$tmp/caller.yml" 2> /dev/null)
-  if jq -e 'type == "object"' <<< "$json" > /dev/null 2>&1; then
+  if jq -es 'length == 1 and (.[0] | type == "object")' <<< "$json" > /dev/null 2>&1; then
     # `on` may parse as the boolean key `true` in YAML 1.1 tools; accept either spelling.
     subscribed=$(jq -r '(.on // .["true"] // {}) | (.workflow_run // null) | if . == null then "no" elif ((.types // null) == null) then "yes" elif ((.types | type) == "array" and (.types | any(. == "completed"))) then "yes" else "no" end' <<< "$json" 2> /dev/null) || subscribed='?'
     swept=$(jq -r '(.on // .["true"] // {}) | ((.schedule // []) | (type == "array" and length > 0)) | if . then "yes" else "no" end' <<< "$json" 2> /dev/null) || swept='?'
@@ -68,11 +68,11 @@ fi
 # "not protected" and "not allowed to read": a 404 either way).
 rules_ok=0
 if gh api "repos/$REPO/rules/branches/$DEFAULT_BRANCH" > "$tmp/rules.json" 2> /dev/null \
-   && jq -e 'type == "array" and all(.[]; type == "object")' "$tmp/rules.json" > /dev/null 2>&1 \
+   && jq -es 'length == 1 and (.[0] | type == "array" and all(.[]; type == "object"))' "$tmp/rules.json" > /dev/null 2>&1 \
    && gh api "repos/$REPO/branches/$DEFAULT_BRANCH" > "$tmp/branch.json" 2> /dev/null \
-   && jq -e 'type == "object" and (.protected | type) == "boolean"' "$tmp/branch.json" > /dev/null 2>&1; then
+   && jq -es 'length == 1 and (.[0] | type == "object" and (.protected | type) == "boolean")' "$tmp/branch.json" > /dev/null 2>&1; then
   # a protected branch must show its protection summary; without it the classic rules are unreadable
-  if jq -e '.protected == false or (.protection | type) == "object"' "$tmp/branch.json" > /dev/null 2>&1; then rules_ok=1; fi
+  if jq -es 'length == 1 and (.[0] | .protected == false or (.protection | type) == "object")' "$tmp/branch.json" > /dev/null 2>&1; then rules_ok=1; fi
 fi
 if ((rules_ok == 1)); then
   jq -r '[ (.[] | select(.type == "required_status_checks") | (.parameters.required_status_checks // [])[]? | .context // empty) ] | .[]' "$tmp/rules.json" > "$tmp/required" 2> /dev/null || rules_ok=0
