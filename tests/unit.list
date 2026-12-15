@@ -38,3 +38,4 @@ ci-gate-base-evidence
 coverage-projects
 pr-readiness
 estate-script-source
+queue-ready-workflows
