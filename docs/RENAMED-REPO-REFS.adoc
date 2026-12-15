@@ -19,6 +19,16 @@ CI is silently dead.
   `scorecard-reusable` and `secret-scanner-legacy`.
 |===
 
+== Pin floor (`min_pin`)
+
+A bare rename of an *old pin* does not work: reusables before 1fd5e63 (#94) recognise only the old name, so with the new
+name their detect job fails closed ("NO CHECK WAS PERFORMED"); 1fd5e63 accepts it but its creusot source-facts reader
+fails to build inside a caller with a root `[workspace]`; ccc2914 (#143) fixes that. The map therefore carries
+`min_pin: ccc2914...` for the cicd-suite entry, and `rewrite --suite-clone DIR` re-pins any full-SHA caller that is not a
+descendant of it to the floor (newer pins are kept byte for byte). A pin the clone cannot judge is not rewritten
+(`NEEDS-PIN-CHECK`, fail closed); `@main`/placeholders have no pin and are only renamed. The tracker renames workflow
+callers only, because its pin loop then moves them to HEAD (newer than the floor); other lines are flagged.
+
 == Tools
 
 * `scripts/renamed-repo-refs.sh check PATH...` -- exit 0 clean, 1 found, 2 error; prints `FILE:LINE: old -> new
@@ -29,7 +39,7 @@ CI is silently dead.
 * `templates/track-estate-audit.yml` -- the weekly consumer bot carries the admitted entries between
   `# >>> renamed-repos` markers and applies them with the pin bump; it opens its PR first, then fails the job if a
   needs-port reference remains. `tests/rollout-renamed-refs.sh` pins the block to the map.
-* `rollout_renamed_refs.sh` -- the same across local estate clones.
+* `rollout_renamed_refs.sh` -- the same across local estate clones, passing the suite clone so pins are judged.
 
 == Estate rollout
 

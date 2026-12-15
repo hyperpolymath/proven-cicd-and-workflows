@@ -7,7 +7,8 @@
       "to": "hyperpolymath/proven-cicd-and-workflows",
       "renamed": "2026-11-09",
       "target_admitted": true,
-      "evidence": "Callers of the old coordinate startup-fail with 0 jobs; the new coordinate is owned by hyperpolymath, which the estate Actions admission policy accepts (docs/SCANNER-STARTUP-AND-PARITY.adoc)."
+      "evidence": "Callers of the old coordinate startup-fail with 0 jobs; the new coordinate is owned by hyperpolymath, which the estate Actions admission policy accepts (docs/SCANNER-STARTUP-AND-PARITY.adoc). min_pin = ccc2914 (#143, 2026-11-29): reusables before 1fd5e63 (#94) recognise only the old name (detect fails closed, 'NO CHECK WAS PERFORMED'); 1fd5e63 accepts the new name but its creusot source-facts reader fails to build inside a caller with a root [workspace]; ccc2914 adds the standalone [workspace] (owner ruling 2026-12-15, plasma #130).",
+      "min_pin": "ccc291461f2a0eecc96112c186a6bcab8720341e"
     },
     {
       "from": "hyperpolymath/standards",

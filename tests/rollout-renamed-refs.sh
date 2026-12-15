@@ -9,7 +9,15 @@ ok(){ pass=$((pass+1)); }
 bad(){ fail=$((fail+1)); echo "FAIL: $*" >&2; }
 eq(){ [ "$2" = "$3" ] && ok || bad "$1: expected [$3] got [$2]"; }
 t=$(mktemp -d); trap 'rm -rf "$t"' EXIT
-sha=0123456789abcdef0123456789abcdef01234567
+# a fixture suite clone with real history: OLDPIN < FLOOR (= the map's min_pin) < NEWPIN
+suite="$t/suite"; mkdir -p "$suite"; git init -q "$suite"
+cp -r "$root/scripts" "$suite/"; mkdir "$suite/config"; cp "$root/rollout_renamed_refs.sh" "$suite/"
+g(){ git -C "$suite" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+g commit -q --allow-empty -m old; OLDPIN=$(g rev-parse HEAD)
+g commit -q --allow-empty -m floor; FLOOR=$(g rev-parse HEAD)
+g commit -q --allow-empty -m newer; NEWPIN=$(g rev-parse HEAD)
+jq --arg f "$FLOOR" '(.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin) = $f' "$root/config/repo-renames.json" > "$suite/config/repo-renames.json"
+sha=$NEWPIN
 
 mk(){ # repo name, workflow body
   mkdir -p "$t/estate/$1/.github/workflows"; git -C "$t/estate/$1" init -q 2>/dev/null
@@ -18,6 +26,9 @@ mk(){ # repo name, workflow body
 mk old   "jobs:
   a:
     uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$sha # cicd-suite main"
+mk oldpin "jobs:
+  a:
+    uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$OLDPIN # pre-floor"
 mk clean "jobs:
   a:
     uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$sha"
@@ -27,7 +38,7 @@ mk std   "jobs:
 mkdir -p "$t/estate/not-a-repo/.github"
 cp "$t/estate/old/.github/workflows/ci.yml" "$t/estate/old.orig"
 
-export HYPER_REPOS="$t/estate" CICD_SUITE="$root"
+export HYPER_REPOS="$t/estate" CICD_SUITE="$suite"
 out=$("$root/rollout_renamed_refs.sh" 2>&1); eq "dry run exits 1 on stale" "$?" 1
 grep -q "== $t/estate/old" <<<"$out" && ok || bad "dry run names old"
 grep -q "== $t/estate/clean" <<<"$out" && bad "clean repo listed" || ok
@@ -36,6 +47,8 @@ cmp -s "$t/estate/old/.github/workflows/ci.yml" "$t/estate/old.orig" && ok || ba
 out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "apply exits 1 while standards needs a port" "$?" 1
 grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$sha # cicd-suite main" "$t/estate/old/.github/workflows/ci.yml" && ok || bad "old not rewritten with SHA kept"
 grep -q "hyperpolymath/standards/" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "unadmitted target rewritten without opt-in"
+grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$FLOOR # pre-floor" "$t/estate/oldpin/.github/workflows/ci.yml" && ok || bad "pre-floor pin not re-pinned to the floor"
+grep -q "re-pinned.*oldpin" <<<"$out" && ok || bad "re-pin not announced"
 grep -q "NEEDS-PORT\|need a port" <<<"$out" && ok || bad "no needs-port report"
 [ -z "$(git -C "$t/estate/old" log 2>/dev/null)" ] && ok || bad "script committed something"
 
@@ -48,7 +61,7 @@ grep -q "metadatastician/standards/.github/workflows/y.yml@$sha" "$t/estate/std/
 # the suite clone itself is skipped
 mkdir -p "$t/self/.github/workflows" && git -C "$t/self" init -q
 cp "$t/estate/old.orig" "$t/self/.github/workflows/ci.yml"
-cp -r "$root/scripts" "$root/config" "$t/self/" 2>/dev/null
+cp -r "$suite/scripts" "$suite/config" "$t/self/"
 HYPER_REPOS="$t" CICD_SUITE="$t/self" "$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "suite clone skipped" "$?" 0
 CICD_SUITE="$t/none" "$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "missing suite exits 2" "$?" 2
 "$root/rollout_renamed_refs.sh" --bogus >/dev/null 2>&1; eq "bad flag exits 2" "$?" 2
@@ -82,7 +95,8 @@ grep -c "proven-cicd-and-workflows" "$fx/.github/workflows/a.yml" | grep -qx 2 &
 grep -q "proven-cicd-and-workflows/.github/workflows/x.yml@$sha # keep" "$fx/.github/workflows/a.yml" && ok || bad "tracker lost SHA/comment"
 grep -q "uses: \"hyperpolymath/proven-cicd-and-workflows/.github/workflows/q.yml@$sha\"" "$fx/.github/workflows/a.yml" && ok || bad "tracker mixed-case/quoted not rewritten"
 grep -q "cicd-suite-extras" "$fx/.github/workflows/a.yml" && ok || bad "tracker touched cicd-suite-extras"
-grep -q "proven-cicd-and-workflows/actions/k@$sha" "$fx/.github/actions/z/action.yml" && ok || bad "tracker missed composite action"
+grep -q "hyperpolymath/cicd-suite/actions/k@$sha" "$fx/.github/actions/z/action.yml" && ok || bad "tracker renamed a non-workflow line whose pin it cannot move"
+grep -q "::error file=.github/actions/z/action.yml,line=4::" <<<"$r" && ok || bad "unrenamed composite ref not annotated"
 sum1=$(find "$fx" -type f | sort | xargs cat | sha256sum)
 r2=$(runblk); grep -q "changed=0 stuck=1" <<<"$r2" && ok || bad "tracker not idempotent: $r2"
 eq "second run changes nothing" "$(find "$fx" -type f | sort | xargs cat | sha256sum)" "$sum1"

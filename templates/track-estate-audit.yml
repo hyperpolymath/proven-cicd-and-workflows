@@ -73,7 +73,9 @@ jobs:
           # is rejected at creation (0 jobs, "workflow was not found"). RENAMES is config/repo-renames.json in the suite
           # (old|new|target admitted by the estate Actions policy); tests/renamed-repo-refs.sh pins the two together and runs
           # this block. Only the owner/repo of a line-anchored `uses:` is replaced: the path, the @ref and the rest of the
-          # line are kept. A rename whose target is NOT admitted would still be refused, so it is reported and fails this job
+          # line are kept. Only workflow callers are renamed here, because the pin loop below then moves them to the suite HEAD, which
+          # is newer than the first commit that accepts the new name (min_pin in the map, ccc2914): a bare rename of an older pin
+          # fails closed. A rename whose target is NOT admitted would still be refused, so it is reported and fails this job
           # (after any PR is opened) instead of being rewritten into another dead caller.
           RENAMES='hyperpolymath/cicd-suite|hyperpolymath/proven-cicd-and-workflows|true
           hyperpolymath/standards|metadatastician/standards|false'
@@ -84,9 +86,9 @@ jobs:
             esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
             re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
             for f in ${rfiles[@]+"${rfiles[@]}"}; do
-              grep -qiE "$re" "$f" || continue
+              grep -iE "$re" "$f" | grep -q '/\.github/workflows/' || continue
               if [ "$admitted" = true ]; then
-                sed -i -E "s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$new" | sed 's/[&#\\]/\\&/g')\\4#I" "$f"
+                sed -i -E "/\/\.github\/workflows\//s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$new" | sed 's/[&#\\]/\\&/g')\\4#I" "$f"
                 echo "$f: $old -> $new"
                 renamed_changed=1
               fi
@@ -99,7 +101,7 @@ jobs:
             for f in ${rfiles[@]+"${rfiles[@]}"}; do
               while IFS=: read -r n _; do
                 [ -n "$n" ] || continue
-                echo "::error file=$f,line=$n::uses: $old is a renamed repository (now $new) and a rename cannot fix it: port the workflow under an owner the estate Actions policy admits (see config/repo-renames.json in the suite)."
+                echo "::error file=$f,line=$n::uses: $old is a renamed repository (now $new) and a bare rename cannot fix this line: either the target is not admitted by the estate Actions policy (port the workflow under an admitted owner) or it is not a workflow caller (a pin before ccc2914 must be re-pinned with rollout_renamed_refs.sh --apply); see config/repo-renames.json in the suite."
                 stuck=1
               done < <(grep -niE "$re" "$f" 2>/dev/null || true)
             done

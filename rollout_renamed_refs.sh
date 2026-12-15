@@ -51,7 +51,7 @@ for repo in "$repos"/*; do
   echo "== $repo"; echo "$out"
   stale=$((stale+1))
   if [ "$mode" = apply ]; then
-    if "$tool" rewrite --map "$suite/config/repo-renames.json" ${allow[@]+"${allow[@]}"} "$repo/.github"; then
+    if "$tool" rewrite --map "$suite/config/repo-renames.json" --suite-clone "$suite" ${allow[@]+"${allow[@]}"} "$repo/.github"; then
       touched=$((touched+1))
     else
       echo "   (some references need a port: not rewritten, see above)"; rc=1

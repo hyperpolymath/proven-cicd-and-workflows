@@ -7,7 +7,7 @@
 # rejected at creation (0 jobs, "workflow was not found"). The renames are declared in config/repo-renames.json.
 #
 #   renamed-repo-refs.sh check   [--map FILE] [--exceptions FILE] [--verify-remote] PATH...
-#   renamed-repo-refs.sh rewrite [--map FILE] [--allow-unadmitted-targets]          PATH...
+#   renamed-repo-refs.sh rewrite [--map FILE] [--allow-unadmitted-targets] [--suite-clone DIR] PATH...
 #
 # PATH is a file or a directory (searched for *.yml, *.yaml, *.adoc, *.md; .git, node_modules and target are skipped).
 # A reference is a LINE that starts (after indentation, an optional `- `, and an optional quote) with `uses:` and names
@@ -27,19 +27,26 @@
 #          whose target is not admitted by the estate Actions policy (target_admitted: false) is NOT rewritten, because
 #          the result would still be refused: it is listed as needs-port and the exit status is 1. --allow-unadmitted-targets
 #          rewrites those too (an explicit owner decision). Exit 0 when nothing is left naming a renamed repo.
+#          min_pin (optional, 40 hex, per map entry): the earliest suite commit whose reusables work under the NEW name.
+#          A caller pinned at a full SHA that is not a descendant of min_pin would fail closed after a bare rename, so the
+#          rewrite re-pins it to min_pin (and says so); a pin at or after min_pin is kept byte for byte. Deciding needs
+#          the suite history: --suite-clone DIR. Without it, or when the SHA is unknown to the clone, such a line is NOT
+#          rewritten and is reported NEEDS-PIN-CHECK (fail closed). A ref that is not a 40-hex SHA (@main, a placeholder)
+#          has no pin to be wrong and is renamed as usual.
 set -uo pipefail
 
 die() { echo "renamed-repo-refs: $*" >&2; exit 2; }
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mode=${1:-}; shift || true
 [[ $mode == check || $mode == rewrite ]] || die "usage: $0 check|rewrite [options] PATH..."
-map="$here/config/repo-renames.json"; exceptions=''; verify=0; allow_unadmitted=0; paths=()
+map="$here/config/repo-renames.json"; exceptions=''; verify=0; allow_unadmitted=0; suite_clone=''; paths=()
 while (($#)); do
   case $1 in
     --map) [[ $# -ge 2 ]] || die "--map needs a file"; map=$2; shift 2 ;;
     --exceptions) [[ $# -ge 2 && $mode == check ]] || die "--exceptions needs a file and is for check"; exceptions=$2; shift 2 ;;
     --verify-remote) [[ $mode == check ]] || die "--verify-remote is for check"; verify=1; shift ;;
     --allow-unadmitted-targets) [[ $mode == rewrite ]] || die "--allow-unadmitted-targets is for rewrite"; allow_unadmitted=1; shift ;;
+    --suite-clone) [[ $# -ge 2 && $mode == rewrite ]] || die "--suite-clone needs a directory and is for rewrite"; suite_clone=$2; shift 2 ;;
     --) shift; paths+=("$@"); break ;;
     -*) die "unknown option $1" ;;
     *) paths+=("$1"); shift ;;
@@ -54,6 +61,7 @@ jq -e '
   def coord: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$");
   .schema == "proven/repo-renames/v1" and (.renames | type == "array" and length > 0)
   and (.renames | all(.[]; (.from | coord) and (.to | coord) and (.target_admitted | type == "boolean")
+        and ((.min_pin == null) or (.min_pin | type == "string" and test("^[0-9a-f]{40}$")))
         and ((.from | ascii_downcase) != (.to | ascii_downcase))))
   and ([.renames[].from | ascii_downcase] | (length == (unique | length)))
   and ([.renames[].to | ascii_downcase] as $tos | [.renames[].from | ascii_downcase] | all(.[]; . as $f | $tos | index($f) | not))
@@ -61,6 +69,7 @@ jq -e '
 mapfile -t froms < <(jq -r '.renames[].from' "$map")
 mapfile -t tos < <(jq -r '.renames[].to' "$map")
 mapfile -t adm < <(jq -r '.renames[].target_admitted' "$map")
+mapfile -t minpin < <(jq -r '.renames[].min_pin // ""' "$map")
 
 # the files to read
 files=()
@@ -95,7 +104,28 @@ if [[ $mode == rewrite ]]; then
     for f in "${files[@]}"; do
       grep -q -i -E "$re" "$f" 2> /dev/null || continue
       tmp=$(mktemp) || die "cannot create a temporary file"
-      sed -E "s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$to" | sed 's/[&#\\]/\\&/g')\\4#I" "$f" > "$tmp" || { rm -f "$tmp"; die "sed failed on $f"; }
+      sedre=$(printf '%s' "$re" | sed 's/#/\\#/g'); sedto=$(printf '%s' "$to" | sed 's/[&#\\]/\\&/g')
+      if [[ -z ${minpin[$i]:-} ]]; then
+        sed -E "s#$sedre#\\1$sedto\\4#I" "$f" > "$tmp" || { rm -f "$tmp"; die "sed failed on $f"; }
+      else
+        # per line: a full-SHA pin must be at or after min_pin, else it is re-pinned to min_pin; unprovable pins stay put
+        cat "$f" > "$tmp"
+        while IFS=: read -r n _; do
+          [[ -n $n ]] || continue
+          sha=$(sed -n "${n}p" "$f" | grep -oE -m1 "@[0-9a-fA-F]{40}([^0-9a-fA-F]|$)" | head -n1 | cut -c2-41 | tr 'A-F' 'a-f')
+          pin=''
+          if [[ -n $sha ]]; then
+            if [[ -z $suite_clone ]] || ! git -C "$suite_clone" cat-file -e "$sha^{commit}" 2> /dev/null; then
+              echo "NEEDS-PIN-CHECK $f:$n: pin ${sha:0:7} cannot be compared with ${minpin[$i]:0:7} (give --suite-clone a clone that holds it); not rewritten"; continue
+            fi
+            git -C "$suite_clone" merge-base --is-ancestor "${minpin[$i]}" "$sha" 2> /dev/null || pin=${minpin[$i]}
+          fi
+          sed -i -E "${n}s#$sedre#\\1$sedto\\4#I" "$tmp"
+          if [[ -n $pin ]]; then
+            sed -i -E "${n}s#@$sha#@$pin#I" "$tmp"; echo "re-pinned $f:$n: ${sha:0:7} is older than ${pin:0:7} (the first commit that accepts the new name) -> ${pin:0:7}"
+          fi
+        done < <(grep -n -i -E "$re" "$f")
+      fi
       if ! cmp -s "$f" "$tmp"; then cat "$tmp" > "$f"; changed=$((changed + 1)); echo "rewrote $f: ${froms[$i]} -> $to"; fi
       rm -f "$tmp"
     done

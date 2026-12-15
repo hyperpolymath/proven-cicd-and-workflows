@@ -17,6 +17,7 @@
 * Suite-internal old-name references fixed (`docs/GOVERNANCE-AND-SONAR-REPAIR.adoc`,
   `scripts/generate-lock-recovery-candidate.sh`); one reviewed exception remains in `config/renamed-repo-exceptions.json`
   (`spark-gate.yml` -> the dead nested standards reusable).
+* A caller pinned before ccc2914 is re-pinned to it by the rewrite (`min_pin`, `--suite-clone`): older reusables do not accept the new name.
 * See `docs/RENAMED-REPO-REFS.adoc`.
 
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)

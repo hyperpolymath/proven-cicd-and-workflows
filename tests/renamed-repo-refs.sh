@@ -14,6 +14,7 @@ chk() { [[ $2 == "$3" ]] && ok "$1" || no "$1 (got '$2', want '$3')"; }
 command -v jq > /dev/null || { echo "renamed-repo-refs: jq is required"; exit 2; }
 S1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; S2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; S3=cccccccccccccccccccccccccccccccccccccccc
 OLD=hyperpolymath/cicd-suite NEW=hyperpolymath/proven-cicd-and-workflows STD=hyperpolymath/standards
+jq 'del(.renames[].min_pin)' "$root/config/repo-renames.json" > "$work/nopin.json"
 
 # ---- a planted estate: every old-name form that must be found and rewritten ----------------------------------------------
 mkdir -p "$work/plant/.github/workflows" "$work/plant/.github/actions/x"
@@ -54,7 +55,7 @@ chk "the summary counts all 7 references" "$(sed -n 's/.*; \([0-9]*\) reference(
 
 # ---- positive: rewrite fixes them; SHA/ref and the rest of every line are untouched --------------------------------------
 cp -r "$work/plant" "$work/fixed"
-bash "$tool" rewrite "$work/fixed" > "$work/rw.out"; rc=$?
+bash "$tool" rewrite --map "$work/nopin.json" "$work/fixed" > "$work/rw.out"; rc=$?
 chk "rewrite exits 0 when it leaves nothing behind" "$rc" 0
 chk "after the rewrite, check is clean" "$(bash "$tool" check "$work/fixed" > /dev/null; echo $?)" 0
 # every @ref is byte-identical, in order
@@ -69,7 +70,7 @@ grep -q "uses: \"$NEW/.github/workflows/creusot-gate.yml@$S2\"" "$work/fixed/.gi
 grep -q "uses:   $NEW/actions/x@$S2" "$work/fixed/.github/workflows/a-rust.yml" && ok "a mixed-case old name is rewritten and the odd spacing kept" || no "mixed-case form not rewritten as expected"
 grep -q "@main" "$work/fixed/.github/workflows/a-rust.yml" && ok "a branch ref (@main) is kept" || no "@main was lost"
 # idempotent
-cp -r "$work/fixed" "$work/fixed2"; out2=$(bash "$tool" rewrite "$work/fixed2"); rc=$?
+cp -r "$work/fixed" "$work/fixed2"; out2=$(bash "$tool" rewrite --map "$work/nopin.json" "$work/fixed2"); rc=$?
 chk "a second rewrite exits 0" "$rc" 0
 diff -r "$work/fixed" "$work/fixed2" > /dev/null && ok "a second rewrite changes no byte (idempotent)" || no "a second rewrite changed something"
 grep -q "0 file(s) rewritten" <<<"$out2" && ok "and says so" || no "second run did not report 0 files rewritten"
@@ -99,16 +100,16 @@ jobs:
           repository: $OLD
 YML
 chk "comments, a longer repo name, another owner's same-named repo, local, actions/*, prose, run: text and a checkout repository: are NOT flagged" "$(bash "$tool" check "$work/clean" > /dev/null; echo $?)" 0
-cp -r "$work/clean" "$work/clean2"; bash "$tool" rewrite "$work/clean2" > /dev/null; diff -r "$work/clean" "$work/clean2" > /dev/null && ok "rewrite leaves every one of those lines untouched" || no "rewrite touched a line it must not"
+cp -r "$work/clean" "$work/clean2"; bash "$tool" rewrite --map "$work/nopin.json" "$work/clean2" > /dev/null; diff -r "$work/clean" "$work/clean2" > /dev/null && ok "rewrite leaves every one of those lines untouched" || no "rewrite touched a line it must not"
 
 # ---- the unadmitted target (standards -> metadatastician is refused by the estate policy) ---------------------------------
 mkdir -p "$work/std/.github/workflows"
 printf 'jobs:\n  t:\n    uses: %s/.github/workflows/spark-theatre-gate.yml@%s\n' "$STD" "$S1" > "$work/std/.github/workflows/s.yml"
 out=$(bash "$tool" check "$work/std"); chk "check flags hyperpolymath/standards as needs-port" "$(grep -c '\[needs-port\]' <<<"$out")" 1
-cp -r "$work/std" "$work/std1"; out=$(bash "$tool" rewrite "$work/std1"); rc=$?
+cp -r "$work/std" "$work/std1"; out=$(bash "$tool" rewrite --map "$work/nopin.json" "$work/std1"); rc=$?
 chk "rewrite does NOT repoint it (the result would still be refused) and exits 1" "$rc" 1
 grep -q "NEEDS-PORT" <<<"$out" && diff -r "$work/std" "$work/std1" > /dev/null && ok "it is listed NEEDS-PORT and the file is untouched" || no "needs-port handling wrong"
-cp -r "$work/std" "$work/std2"; bash "$tool" rewrite --allow-unadmitted-targets "$work/std2" > /dev/null; rc=$?
+cp -r "$work/std" "$work/std2"; bash "$tool" rewrite --map "$work/nopin.json" --allow-unadmitted-targets "$work/std2" > /dev/null; rc=$?
 chk "--allow-unadmitted-targets (the owner's explicit choice) repoints it and exits 0" "$rc" 0
 grep -q "uses: metadatastician/standards/.github/workflows/spark-theatre-gate.yml@$S1" "$work/std2/.github/workflows/s.yml" && ok "with the SHA kept" || no "the standards rewrite lost or changed the SHA"
 
@@ -142,6 +143,53 @@ chk "the shipped map is valid" "$(bash "$tool" check "$work/clean" > /dev/null 2
 printf '%s\n' '{"schema":"proven/repo-renames/v1","renames":[{"from":"acme/old","to":"acme/new","target_admitted":true}]}' > "$work/map.json"
 mkdir -p "$work/cm"; printf 'jobs:\n  j:\n    uses: acme/old/.github/workflows/x.yml@%s\n' "$S1" > "$work/cm/c.yml"
 bash "$tool" rewrite --map "$work/map.json" "$work/cm" > /dev/null; grep -q "uses: acme/new/.github/workflows/x.yml@$S1" "$work/cm/c.yml" && ok "a custom map is honoured" || no "custom map not honoured"
+
+# ---- min_pin: a pin older than the first commit that accepts the new name is re-pinned; a newer one is kept ---------------
+suite="$work/suite"; git init -q "$suite"
+g() { git -C "$suite" -c user.name=t -c user.email=t@t -c commit.gpgsign=false "$@"; }
+g commit -q --allow-empty -m old; OLDPIN=$(g rev-parse HEAD)
+g commit -q --allow-empty -m floor; FLOOR=$(g rev-parse HEAD)
+g commit -q --allow-empty -m newer; NEWPIN=$(g rev-parse HEAD)
+g checkout -q -b side "$OLDPIN"; g commit -q --allow-empty -m sidebranch; SIDE=$(g rev-parse HEAD); g checkout -q -
+jq --arg f "$FLOOR" '(.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin) = $f' "$root/config/repo-renames.json" > "$work/pinmap.json"
+UNKNOWN=dddddddddddddddddddddddddddddddddddddddd
+mkdir -p "$work/pin/.github/workflows"
+cat > "$work/pin/.github/workflows/p.yml" <<YML
+jobs:
+  old:
+    uses: $OLD/.github/workflows/x.yml@$OLDPIN # old pin
+  new:
+    uses: $OLD/.github/workflows/x.yml@$NEWPIN # new pin
+  floor:
+    uses: $OLD/.github/workflows/x.yml@$FLOOR
+  side:
+    uses: $OLD/.github/workflows/x.yml@$SIDE
+  branch:
+    uses: $OLD/.github/workflows/x.yml@main
+  unknown:
+    uses: $OLD/.github/workflows/x.yml@$UNKNOWN
+YML
+cp -r "$work/pin" "$work/pin-noclone"
+out=$(bash "$tool" rewrite --map "$work/pinmap.json" --suite-clone "$suite" "$work/pin"); rc=$?
+pf="$work/pin/.github/workflows/p.yml"
+chk "min_pin: an unknown pin keeps the exit status at 1 (fail closed)" "$rc" 1
+grep -q "uses: $NEW/.github/workflows/x.yml@$FLOOR # old pin" "$pf" && ok "a pin older than min_pin is re-pinned to min_pin (name rewritten, comment kept)" || no "old pin not re-pinned: $(sed -n 3p "$pf")"
+grep -q "uses: $NEW/.github/workflows/x.yml@$NEWPIN # new pin" "$pf" && ok "a pin after min_pin is kept byte for byte" || no "new pin changed"
+grep -q "uses: $NEW/.github/workflows/x.yml@$FLOOR\$" "$pf" && ok "a pin AT min_pin is kept" || no "floor pin changed"
+grep -q "uses: $NEW/.github/workflows/x.yml@$FLOOR\$" "$pf" && [[ $(grep -c "@$FLOOR" "$pf") == 3 ]] && ok "a pin on a side branch that does not descend from min_pin is re-pinned" || no "side-branch pin not re-pinned"
+grep -q "uses: $NEW/.github/workflows/x.yml@main" "$pf" && ok "a non-SHA ref has no pin to be wrong: renamed only" || no "@main line not renamed"
+grep -q "uses: $OLD/.github/workflows/x.yml@$UNKNOWN" "$pf" && ok "a pin the clone does not hold is NOT rewritten" || no "unknown pin was rewritten"
+grep -q "NEEDS-PIN-CHECK.*:13:" <<<"$out" && ok "and is reported NEEDS-PIN-CHECK with its line" || no "no NEEDS-PIN-CHECK report: $out"
+grep -c "re-pinned" <<<"$out" | grep -qx 2 && ok "two re-pins are announced (old and side)" || no "re-pin announcements: $out"
+snap=$(cat "$pf"); bash "$tool" rewrite --map "$work/pinmap.json" --suite-clone "$suite" "$work/pin" > /dev/null
+[[ $(cat "$pf") == "$snap" ]] && ok "a second rewrite changes nothing (idempotent)" || no "second rewrite changed the file"
+out=$(bash "$tool" rewrite --map "$work/pinmap.json" "$work/pin-noclone"); rc=$?
+chk "without --suite-clone no SHA-pinned line is rewritten (exit 1)" "$rc" 1
+grep -q "uses: $OLD/.github/workflows/x.yml@$NEWPIN" "$work/pin-noclone/.github/workflows/p.yml" && ok "the pin cannot be compared, so the old name stays (never a bare rename of an unprovable pin)" || no "renamed without a clone"
+grep -q "uses: $NEW/.github/workflows/x.yml@main" "$work/pin-noclone/.github/workflows/p.yml" && ok "yet @main is renamed without a clone" || no "@main not renamed without clone"
+chk "the shipped map floors cicd-suite at ccc2914" "$(jq -r '.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin' "$root/config/repo-renames.json")" ccc291461f2a0eecc96112c186a6bcab8720341e
+jq '(.renames[0].min_pin) = "abc"' "$root/config/repo-renames.json" > "$work/badpin.json"
+chk "a malformed min_pin is refused (exit 2)" "$(bash "$tool" check --map "$work/badpin.json" "$work/clean" > /dev/null 2>&1; echo $?)" 2
 
 # ---- usage ---------------------------------------------------------------------------------------------------------------
 chk "no PATH is refused (exit 2)" "$(bash "$tool" check > /dev/null 2>&1; echo $?)" 2
