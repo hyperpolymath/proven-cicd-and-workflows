@@ -268,3 +268,9 @@ the PR-head gate, whose normal owner-approval guard remains unchanged.
 Every native required-check workflow must also accept merge_group events.
 Adding only the gate event leaves it waiting for scanners or tests that
 never start. The publisher still executes no consumer or PR code.
+
+The suite's own caller (`.github/workflows/ci-gate-caller.yml`) carries the same `merge_group` trigger as
+`templates/ci-gate-caller.yml`. `tests/ci-gate-merge-group.sh` fails if its `on:` triggers drift from the
+template's (the only documented difference is the `workflow_run` workflow list), and it evaluates both callers' `if:`
+expressions for a `merge_group` event: the `gate` job must run (a skipped required job reads as passing) and `gate-pr`
+must not.
