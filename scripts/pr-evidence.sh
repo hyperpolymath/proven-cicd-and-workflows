@@ -152,6 +152,16 @@ jq -n --slurpfile rules "$WORK/rules.json" --slurpfile classic "$WORK/classic.js
     required_approvals: ([($classic[0].required_pull_request_reviews.required_approving_review_count // 0),
       ($rules[] | select(.type == "pull_request") | .parameters.required_approving_review_count // 0)] | max) }' > "$WORK/policy.json"
 if [[ -z $profile_file && -f $ROOT/profiles/ci-gate/$repo.json ]]; then profile_file=$ROOT/profiles/ci-gate/$repo.json; fi
+if [[ -z $profile_file ]]; then
+  # GitHub names are case-insensitive: with no exact-case file, exactly one case-insensitive match is used; two or more are not guessed between.
+  shopt -s nullglob dotglob; ci_hits=()
+  for ci_f in "$ROOT"/profiles/ci-gate/*/*.json; do
+    ci_rel=${ci_f#"$ROOT"/profiles/ci-gate/}; ci_rel=${ci_rel%.json}
+    [[ ${ci_rel,,} == "${repo,,}" ]] && ci_hits+=("$ci_f")
+  done
+  shopt -u nullglob dotglob
+  [[ ${#ci_hits[@]} -ne 1 ]] || profile_file=${ci_hits[0]}
+fi
 if [[ -n $profile_file ]]; then
   jq -c '[.checks[] | {context: .job, source: "profile", ruleset_id: null, integration_id: null, workflow: .workflow}]' "$profile_file" > "$WORK/profile-ctx.json"
 else echo '[]' > "$WORK/profile-ctx.json"; fi

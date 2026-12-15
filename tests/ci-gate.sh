@@ -1318,8 +1318,10 @@ L_W=$(step_line2 'Write the REST layer')
 WSTEP=$(sed -n "${L_W},$((L_PEND - 1))p" "$WORKFLOW")
 ! sed '/<<.CI_GATE_STATUS_EOF.$/,/^ *CI_GATE_STATUS_EOF$/d; /^ *#/d' <<<"$WSTEP" | grep -qE '\$suite|fetch |scripts/' && ok "the REST layer step reads no suite file" || bad "the REST layer step touches the suite"
 OUTSIDE=$( { sed -n "1,$((L_W - 1))p" "$WORKFLOW"; sed -n "${L_PEND},\$p" "$WORKFLOW"; } | grep 'gh api')
-[ "$(grep -c . <<<"$OUTSIDE")" = 1 ] && grep -q 'contents/' <<<"$OUTSIDE" \
-  && ok "outside the writer, ci-gate.yml calls gh api only to fetch suite files" || bad "ci-gate.yml calls gh api outside the writer: $OUTSIDE"
+# Two reads only, both of the pinned suite: the contents API (fetch) and, only when the exact-case profile is missing,
+# the one git/trees listing of profiles/ci-gate. Neither writes; every other call is in the writer step.
+[ "$(grep -c . <<<"$OUTSIDE")" = 2 ] && [ "$(grep -c 'repos/\$WF_REPO/\(contents/\|git/trees/\)' <<<"$OUTSIDE")" = 2 ] && ! grep -qE -- '-X|--method|-f |-F |--input' <<<"$OUTSIDE" \
+  && ok "outside the writer, ci-gate.yml calls gh api only to read suite files (contents, and the one profile listing)" || bad "ci-gate.yml calls gh api outside the writer: $OUTSIDE"
 ! grep -qE '^[[:space:]]*gh api -X POST' "$WORKFLOW" && ok "no bare status POST remains in ci-gate.yml" || bad "a bare status POST remains"
 ! grep -q 'gh api -X POST' "$ROOT/scripts/ci-gate-publish.sh" && ok "no bare status POST remains in the publisher" || bad "the publisher still posts directly"
 CONC=$(sed -n '/^    concurrency:/,/^    permissions:/p' "$WORKFLOW")
@@ -1605,7 +1607,10 @@ step_script "$WORKFLOW" "Read the profile and the verdict scripts" > "$WORK/read
 mkdir -p "$WORK/rp/bin"
 cat > "$WORK/rp/bin/gh" <<'RPGH'
 #!/usr/bin/env bash
-for a in "$@"; do case $a in repos/*/contents/*) p=${a#repos/*/contents/}; echo "${p%%\?*}" >> "$RPDIR/fetched"; echo "x"; exit 0 ;; esac; done
+for a in "$@"; do case $a in
+  repos/*/contents/*) p=${a#repos/*/contents/}; p=${p%%\?*}; echo "$p" >> "$RPDIR/fetched"; [ "$p" = "${RP_MISSING:-}" ] && exit 1; echo "x"; exit 0 ;;
+  repos/*/git/trees/*) echo "$a" >> "$RPDIR/treecalls"; [ -f "${RP_LISTING:-}" ] && cat "$RP_LISTING"; exit 0 ;;
+esac; done
 exit 1
 RPGH
 chmod +x "$WORK/rp/bin/gh"
@@ -1618,14 +1623,15 @@ case $1 in
   init) mkdir -p "${@: -1}"; exit 0 ;;
   fetch) [ "$GITMODE" = fail ] && exit 128; echo "${@: -2}" >> "$RPDIR/gitfetch"; exit 0 ;;
   rev-parse) [ "$GITMODE" = wronghead ] && { printf 'd%.0s' $(seq 40); echo; exit 0; }; echo "$WF_SHA"; exit 0 ;;
-  cat-file) p=${3#*:}; echo "$p" >> "$RPDIR/gitread"; echo "x"; exit 0 ;;
+  cat-file) p=${3#*:}; [ "$p" = "${RP_MISSING:-}" ] && { echo "$p" >> "$RPDIR/gitmiss"; exit 128; }; echo "$p" >> "$RPDIR/gitread"; echo "x"; exit 0 ;;
+  ls-tree) echo "$1" >> "$RPDIR/treecalls"; [ -f "${RP_LISTING:-}" ] && sed 's#^#profiles/ci-gate/#' "$RP_LISTING"; exit 0 ;;
 esac
 exit 1
 RPGIT
 chmod +x "$WORK/rp/bin/git"
 rp_run() { # GITMODE -> RC; logs in $WORK/rp/{fetched,gitfetch,gitread}
-  rm -rf "$WORK/rp/fetched" "$WORK/rp/gitfetch" "$WORK/rp/gitread" "$WORK/rp/tmp"; : > "$WORK/rp/gh_env"
-  env PATH="$WORK/rp/bin:$PATH" GITMODE="$1" RPDIR="$WORK/rp" RUNNER_TEMP="$WORK/rp/tmp" GITHUB_ENV="$WORK/rp/gh_env" REPO=example/.github \
+  rm -rf "$WORK/rp/fetched" "$WORK/rp/gitfetch" "$WORK/rp/gitread" "$WORK/rp/gitmiss" "$WORK/rp/treecalls" "$WORK/rp/tmp"; : > "$WORK/rp/gh_env"
+  env PATH="$WORK/rp/bin:$PATH" GITMODE="$1" RPDIR="$WORK/rp" RUNNER_TEMP="$WORK/rp/tmp" GITHUB_ENV="$WORK/rp/gh_env" REPO="${RP_REPO:-example/.github}" RP_MISSING="${RP_MISSING:-}" RP_LISTING="${RP_LISTING:-}" \
     WF_REPO=hyperpolymath/proven-cicd-and-workflows WF_SHA="$(printf 'c%.0s' $(seq 40))" bash "$WORK/readprofile.sh" > "$WORK/rp/out" 2>&1
   RC=$?
 }
@@ -1640,6 +1646,44 @@ chk "git works: one fetch of the pinned commit, all thirteen files read from it,
 rp_run wronghead
 chk "git fetched another commit than the pin: nothing is read from it, the contents API is used instead" \
   "$RC/$(rpc gitread)/$(rpc fetched)/$(grep -c 'via api' "$WORK/rp/out")" "0/0/13/1"
+echo "== the profile read is case-insensitive: exact case first, one listing only on a miss, exactly one match =="
+SHA40=$(printf 'c%.0s' $(seq 40))
+printf 'example/mixed-repo.json\nexample/other.json\n' > "$WORK/rp/list-one"
+printf 'example/dual.json\nexample/Dual.json\nexample/other.json\n' > "$WORK/rp/list-two"
+printf 'example/other.json\nexample/another.json\n' > "$WORK/rp/list-none"
+rp_dst() { [ -s "$WORK/rp/tmp/ci-gate-suite/profiles/ci-gate/$1.json" ] && echo yes || echo no; }
+# mixed-case repository, lowercase-only profile, git route: one local listing, the lowercase blob is read, no contents call
+RP_REPO=Example/Mixed-Repo RP_MISSING=profiles/ci-gate/Example/Mixed-Repo.json RP_LISTING="$WORK/rp/list-one" rp_run ok
+chk "git: a mixed-case repository finds its lowercase profile (listed once, read once, landed under the caller's own case)" \
+  "$RC/$(rpc treecalls)/$(rpc gitread '^profiles/ci-gate/example/mixed-repo\.json$')/$(rpc fetched)/$(rp_dst Example/Mixed-Repo)" "0/1/1/0/yes"
+# same on the API route: the exact 404, ONE git/trees listing, one contents read of the matched path
+RP_REPO=Example/Mixed-Repo RP_MISSING=profiles/ci-gate/Example/Mixed-Repo.json RP_LISTING="$WORK/rp/list-one" rp_run fail
+chk "api: a mixed-case repository finds its lowercase profile (exact 404, ONE trees listing, one read of the matched path)" \
+  "$RC/$(rpc treecalls)/$(rpc fetched '^profiles/ci-gate/Example/Mixed-Repo\.json$')/$(rpc fetched '^profiles/ci-gate/example/mixed-repo\.json$')/$(rpc fetched)/$(rp_dst Example/Mixed-Repo)" "0/1/1/1/14/yes"
+# exact case present: no listing at all
+RP_REPO=example/Dual RP_LISTING="$WORK/rp/list-two" rp_run fail
+chk "api: the exact-case profile wins and costs no listing (no trees call, one profile read)" \
+  "$RC/$(rpc treecalls)/$(rpc fetched '^profiles/ci-gate/example/Dual\.json$')/$(rpc fetched)/$(rp_dst example/Dual)" "0/0/1/13/yes"
+RP_REPO=example/Dual RP_LISTING="$WORK/rp/list-two" rp_run ok
+chk "git: the exact-case profile wins although a case-variant sibling exists (no ambiguity, no listing)" \
+  "$RC/$(rpc treecalls)/$(rpc gitread '^profiles/ci-gate/example/Dual\.json$')" "0/0/1"
+# two case-variants and no exact file: ambiguous, fail closed
+RP_REPO=example/DUAL RP_MISSING=profiles/ci-gate/example/DUAL.json RP_LISTING="$WORK/rp/list-two" rp_run ok
+chk "git: two case-variants and no exact file fail closed as ambiguous (nothing landed)" \
+  "$RC/$(grep -c 'ambiguous profile for example/DUAL' "$WORK/rp/out")/$(rp_dst example/DUAL)" "1/1/no"
+RP_REPO=example/DUAL RP_MISSING=profiles/ci-gate/example/DUAL.json RP_LISTING="$WORK/rp/list-two" rp_run fail
+chk "api: two case-variants and no exact file fail closed as ambiguous (one listing, no matched read)" \
+  "$RC/$(grep -c 'ambiguous profile for example/DUAL' "$WORK/rp/out")/$(rpc treecalls)/$(rpc fetched)/$(rp_dst example/DUAL)" "1/1/1/13/no"
+# no profile at all: the existing message
+RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/list-none" rp_run ok
+chk "git: no profile in any case fails closed with the existing message" \
+  "$RC/$(grep -c '::error::no CI/gate profile for example/Absent at hyperpolymath/proven-cicd-and-workflows@' "$WORK/rp/out")/$(grep -c ambiguous "$WORK/rp/out")/$(rp_dst example/Absent)" "1/1/0/no"
+RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/list-none" rp_run fail
+chk "api: no profile in any case fails closed with the existing message" \
+  "$RC/$(grep -c '::error::no CI/gate profile for example/Absent at ' "$WORK/rp/out")/$(rpc treecalls)" "1/1/1"
+# a listing that cannot be produced fails closed too
+RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/nonexistent" rp_run ok
+chk "git: an empty listing is no match: fail closed with the existing message" "$RC/$(grep -c '::error::no CI/gate profile for example/Absent' "$WORK/rp/out")" "1/1"
 echo "== the publisher and the sweep refuse a malformed coordinate; a .github repository resolves =="
 jq '.repository = "example/.github"' "$FX/profile.json" > "$SUITE_DIR/profiles/ci-gate/example/.github.json"
 pubreset; snap 1 "$DONE"; publish REPO=example/.github
@@ -1729,6 +1773,15 @@ w "$(p "$A" | sed 's/^{/{"checks":[],/')"; v_bad "$WORK/p.json" example/repo "a 
 w "$(p "$A" | sed 's/}$/,"schema_version":2}/')"; v_bad "$WORK/p.json" example/repo "a duplicate schema_version member"
 w "$(p "$A" | sed 's/}$/,"repository":"other\/repo"}/')"; v_bad "$WORK/p.json" example/repo "a duplicate repository member"
 v_bad "$WORK/absent.json" example/repo "an absent file"
+echo "== the validator compares the repository case-insensitively and nothing else loosely =="
+v_ok "$FX/profile.json" Example/Repo "a repository that differs from the profile only in case (owner and name)"
+v_ok "$FX/profile.json" EXAMPLE/REPO "an all-caps repository"
+v_bad "$FX/profile.json" example/repo2 "a repository that differs by a character"
+v_bad "$FX/profile.json" example/repo/ "a repository with a trailing slash"
+v_bad "$FX/profile.json" Example/Repo.json "a repository with an extension appended"
+w "$(p "$A" | sed 's/"repository":"example\/repo"/"repository":"Example\/Repo"/')"; v_ok "$WORK/p.json" example/repo "a profile that names the repository in another case"
+w "$(p "$A" | sed 's/"repository":"example\/repo"/"repository":"example\/repo2"/')"; v_bad "$WORK/p.json" example/repo "a profile that names another repository"
+w "$(p "$A" | sed 's/"job":"/"job":" /')"; v_bad "$WORK/p.json" Example/Repo "a leading space in a job name still rejected under a case-only repository difference"
 
 echo "== shipped profiles =="
 shopt -s nullglob dotglob   # a repository named .github has the profile .github.json
@@ -1743,6 +1796,22 @@ for f in "$ROOT"/profiles/ci-gate/*/*.json; do
   n=$((n+1))
 done
 [ "$n" -ge 3 ] && ok "$n shipped profiles found" || bad "expected at least 3 shipped profiles, found $n"
+# GitHub names are case-insensitive, so two profile files whose paths differ only in case are one repository twice:
+# the gate's lookup would refuse them as ambiguous. The suite must never ship such a pair.
+case_dups() { # <dir> -> the lowercase paths held by more than one file under <dir>/*/*.json
+  (shopt -s nullglob dotglob; for f in "$1"/*/*.json; do r=${f#"$1"/}; printf '%s\n' "${r,,}"; done) | sort | uniq -d
+}
+[ -z "$(case_dups "$ROOT/profiles/ci-gate")" ] && ok "no two shipped profiles differ only in case" || bad "shipped profiles differing only in case: $(case_dups "$ROOT/profiles/ci-gate" | tr '\n' ' ')"
+mkdir -p "$WORK/dupc/o" "$WORK/okc/o"; : > "$WORK/dupc/o/repo.json"; : > "$WORK/dupc/o/Repo.json"; : > "$WORK/okc/o/repo.json"; : > "$WORK/okc/o/repo2.json"
+[ "$(case_dups "$WORK/dupc")" = "o/repo.json" ] && ok "the case-duplicate guard flags a pair that differs only in case (negative control)" || bad "the case-duplicate guard missed a pair"
+[ -z "$(case_dups "$WORK/okc")" ] && ok "the case-duplicate guard passes distinct names (positive control)" || bad "the case-duplicate guard flagged distinct names"
+mkdir -p "$WORK/dupo/O" "$WORK/dupo/o"; : > "$WORK/dupo/O/repo.json"; : > "$WORK/dupo/o/repo.json"
+[ -n "$(case_dups "$WORK/dupo")" ] && ok "the case-duplicate guard also flags an owner directory pair that differs only in case" || bad "the case-duplicate guard missed an owner-directory case pair"
+# the profile's own repository member equals its path exactly (the file is named for today's exact name)
+for f in "$ROOT"/profiles/ci-gate/*/*.json; do
+  repo="$(basename "$(dirname "$f")")/$(basename "$f" .json)"
+  jq -e --arg r "$repo" '.repository == $r' "$f" >/dev/null && ok "$repo: the repository member equals the file path exactly" || bad "$repo: the repository member differs from the file path"
+done
 for repo in resource-algebra; do
   p="$ROOT/profiles/ci-gate/hyperpolymath/$repo.json"
   for need in 'Core proofs and expected rejections' 'Rocq recheck leg' 'Lean recheck leg' 'estate-rules' 'Estate Governance Policy'; do

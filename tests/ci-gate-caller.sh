@@ -249,6 +249,29 @@ render; expect "render with a malformed actions.lock" 3 "unreadable"
 clean; printf 'version: %s\nworkflows: [1, 2]\n' "'v0.0.2'" > "$L"
 check; expect "check with a lock whose workflows is not a map" 3 "no workflows map"
 
+
+echo "== profile lookup is case-insensitive (GitHub names are); exact case first, exactly one match =="
+git -C "$SUITE" checkout -q -f -b ci-case "$SHA_A"
+FXP="$ROOT/tests/fixtures/ci-gate/profile.json"
+sed 's#example/repo#hyperpolymath/lowonly-repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/lowonly-repo.json"
+sed 's#example/repo#hyperpolymath/Dual-Repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/Dual-Repo.json"
+printf '{"not":"a profile"}\n' > "$SUITE/profiles/ci-gate/hyperpolymath/dual-repo.json"
+sed 's#example/repo#hyperpolymath/twin-repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/twin-repo.json"
+sed 's#example/repo#hyperpolymath/Twin-Repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/Twin-Repo.json"
+git -C "$SUITE" add -A; git -C "$SUITE" commit -qm case; SHA_CASE=$(git -C "$SUITE" rev-parse HEAD)
+SHA=$SHA_CASE
+mk; R=hyperpolymath/LowOnly-Repo render; expect "a mixed-case repo with a lowercase-only profile is found and validated" 0 "wrote: .github/workflows/ci-gate.yml"
+check --repo hyperpolymath/LowOnly-Repo; expect "check: the same lookup at the caller's own pin is clean" 0 "clean"
+mk; R=hyperpolymath/lowonly-repo render; expect "the exact-case name still renders" 0 "wrote"
+mk; R=hyperpolymath/Dual-Repo render; expect "exact case wins: the valid Dual-Repo.json is used although dual-repo.json is invalid" 0 "wrote"
+mk; R=hyperpolymath/dual-repo render; expect "exact case wins, the other way: the invalid dual-repo.json is the exact file and is refused" 1 "missing or invalid"
+mk; R=hyperpolymath/DUAL-REPO render; expect "an ambiguous case-variant pair (no exact match) fails closed" 1 "ambiguous profile"
+mk; R=hyperpolymath/TWIN-REPO render; expect "a second ambiguous pair fails closed and names both files" 1 "twin-repo.json"
+[ ! -e "$C/.github/workflows/ci-gate.yml" ] && ok "ambiguous: nothing was written" || bad "ambiguous: a caller was written"
+mk; R=hyperpolymath/No-Such-Repo render; expect "no profile at all fails closed with the existing message" 1 "profiles/ci-gate/hyperpolymath/No-Such-Repo.json is missing or invalid at"
+case "$OUT" in *ambiguous*) bad "no profile: wrongly called ambiguous" ;; *) ok "no profile: not called ambiguous" ;; esac
+mk; R=hyperpolymath/lowonly-repo-2 render; expect "a different name (not a case difference) is still a miss" 1 "missing or invalid"
+SHA=
 echo
 echo "ci-gate-caller: $PASS passed, $FAIL failed (jq $(jq --version))"
 [ "$FAIL" -eq 0 ]
