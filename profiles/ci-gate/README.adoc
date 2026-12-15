@@ -3,6 +3,7 @@
 
 One file per repository: `profiles/ci-gate/<owner>/<repo>.json`, selected by `github.repository`
 (never by an input) and read by `.github/workflows/ci-gate.yml` at its own pinned commit.
+Owner and repository names are case-insensitive on GitHub, so the exact-case file wins; failing that exactly one file whose path matches in lowercase is used. Two files differing only in case are refused (ambiguous, fail closed), and a suite test refuses to ship such a pair.
 Format (I-JSON, JCS-serialised: sorted keys, compact, one line):
 
 [source,json]

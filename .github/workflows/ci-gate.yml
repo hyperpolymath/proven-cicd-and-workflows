@@ -512,15 +512,16 @@ jobs:
           else
             echo "::notice::could not git-fetch $WF_REPO@$WF_SHA; reading the suite through the contents API"
           fi
-          fetch() { # <path in the suite> -> same path under $suite; refuses an empty file
+          fetch() { # <path in the suite> [<destination under $suite>] [quiet] -> the file under $suite; refuses an empty file
+            local dst=${2:-$1} quiet=${3:-}
             if [[ "$via" == git ]]; then
-              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$1" 2>/dev/null \
-                || { echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
+              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$dst" 2>/dev/null \
+                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
             else
-              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$1" \
-                || { echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
+              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$dst" 2>/dev/null \
+                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
             fi
-            [[ -s "$suite/$1" ]] || { echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; return 1; }
+            [[ -s "$suite/$dst" ]] || { [[ -n $quiet ]] || echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; return 1; }
           }
           fetch scripts/ci-gate-verdict.sh
           fetch scripts/validate-ci-gate-profile.sh
@@ -535,8 +536,35 @@ jobs:
           fetch profiles/ci-gate/join-checks.jq
           fetch profiles/ci-gate/signature.jq
           mkdir -p "$suite/profiles/ci-gate/${REPO%%/*}"
-          fetch "profiles/ci-gate/$REPO.json" \
-            || { echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1; }
+          # GitHub owner and repository names are case-insensitive, and a rename can change their case
+          # (Enaction-Engine / enaction-engine), so the profile file's case may differ from github.repository.
+          # The exact-case path is tried first (no extra request). Only when it is missing is the profile
+          # directory listed ONCE (the git tree of the pinned commit: a local read on the git route, one
+          # `git/trees` call on the API route) and compared in lowercase: exactly one match is read, none
+          # fails closed with the usual message, two or more fail closed as ambiguous. Either way the file
+          # lands at profiles/ci-gate/$REPO.json under the caller's own case, where every later step reads it.
+          profile_dst="profiles/ci-gate/$REPO.json"   # always the caller's own case: every later step reads it from here
+          profile_list() { # blob paths under profiles/ci-gate/, relative to it; nonzero when the listing is unavailable or truncated
+            if [[ "$via" == git ]]; then
+              git -C "$src" ls-tree -r --name-only "$WF_SHA" -- profiles/ci-gate/ | sed 's#^profiles/ci-gate/##'
+            else
+              gh api "repos/$WF_REPO/git/trees/$WF_SHA:profiles/ci-gate?recursive=1" \
+                --jq 'if .truncated then error("tree listing truncated") else .tree[] | select(.type == "blob") | .path end'
+            fi
+          }
+          profile_path="profiles/ci-gate/$REPO.json"
+          if ! fetch "$profile_path" "$profile_dst" quiet; then
+            rm -f "$suite/$profile_dst"
+            listing=$(profile_list) || { echo "::error::could not list profiles/ci-gate at $WF_REPO@$WF_SHA; the gate fails closed without a profile for $REPO."; exit 1; }
+            matches=$(LC_ALL=C awk -v want="${REPO,,}.json" 'tolower($0) == want' <<<"$listing")
+            case $(grep -c . <<<"$matches") in
+              0) echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1 ;;
+              1) profile_path="profiles/ci-gate/$matches"
+                 fetch "$profile_path" "$profile_dst" || { echo "::error::could not read $profile_path from $WF_REPO@$WF_SHA"; exit 1; }
+                 echo "::notice::profile for $REPO matched $profile_path case-insensitively" ;;
+              *) echo "::error::ambiguous profile for $REPO at $WF_REPO@$WF_SHA: $(tr '\n' ' ' <<<"$matches")differ only in case; keep exactly one. The gate fails closed."; exit 1 ;;
+            esac
+          fi
           echo "suite=$suite" >> "$GITHUB_ENV"
           echo "Profile for $REPO read from $WF_REPO@$WF_SHA (via $via)"
       - name: Validate the profile

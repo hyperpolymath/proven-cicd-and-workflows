@@ -9,7 +9,7 @@
 #
 # render  Writes <checkout>/.github/workflows/ci-gate.yml from templates/ci-gate-caller.yml AS IT
 #         WAS at <suite-sha> (git show from the local suite clone DIR; no network), with
-#         __CICD_SUITE_SHA__ replaced. It refuses unless profiles/ci-gate/<owner>/<name>.json exists
+#         __CICD_SUITE_SHA__ replaced. It refuses unless profiles/ci-gate/<owner>/<name>.json (exact case first, else exactly one case-insensitive match) exists
 #         at that SHA and passes validate-ci-gate-profile.sh as it was at that SHA (the reusable workflow
 #         validates with its own pinned revision's validator and schema). If the
 #         checkout has .github/workflows/actions.lock, the reusable caller is listed as the EMPTY
@@ -99,12 +99,22 @@ render_template() {
   sed "s/__CICD_SUITE_SHA__/$at/g; s|context: \"$DEFAULT_CTX\"|context: \"$c\"|g" "$out.raw" > "$out"
   ! grep -q '__CICD_SUITE_SHA__' "$out" || return 5
 }
-# Profile for $2 at $1 into $3, validated with the validator and schema AS THEY WERE at $1 (the
+# Profile for $2 (any case of owner/name; exact case first, then exactly one case-insensitive match) at $1 into $3, validated with the validator and schema AS THEY WERE at $1 (the
 # reusable workflow validates with the files at its own pinned SHA). 0 valid; 1 missing or invalid;
 # a pinned revision without the validator is a refusal too.
 profile_ok() {
-  local at=$1 r=$2 out=$3 c=${4:-$DEFAULT_CTX} v=$TMP/validator-$1
-  git -C "$suite" show "${at}:profiles/ci-gate/${r}.json" > "$out" 2>/dev/null || return 1
+  local at=$1 r=$2 out=$3 c=${4:-$DEFAULT_CTX} v=$TMP/validator-$1 m n
+  PROFILE_AMBIGUOUS=
+  if ! git -C "$suite" show "${at}:profiles/ci-gate/${r}.json" > "$out" 2>/dev/null; then
+    # GitHub owner and repository names are case-insensitive. The exact-case path is tried first; only when it
+    # is missing is the pinned tree listed (local, no network) and compared in lowercase. Exactly one match is
+    # used; none is a plain miss; two or more are ambiguous and refuse (PROFILE_AMBIGUOUS names them).
+    m=$(git -C "$suite" ls-tree -r --name-only "$at" -- profiles/ci-gate/ 2>/dev/null | LC_ALL=C awk -v w="profiles/ci-gate/${r,,}.json" 'tolower($0) == w') || return 1
+    n=$(grep -c . <<<"$m" || true)
+    if [[ $n -gt 1 ]]; then PROFILE_AMBIGUOUS=$(tr '\n' ' ' <<<"$m"); return 1; fi
+    [[ $n -eq 1 ]] || return 1
+    git -C "$suite" show "${at}:$m" > "$out" 2>/dev/null || return 1
+  fi
   if [[ ! -d $v ]]; then
     mkdir -p "$v/scripts" "$v/profiles/ci-gate" || return 1
     git -C "$suite" show "${at}:scripts/validate-ci-gate-profile.sh" > "$v/scripts/validate-ci-gate-profile.sh" 2>/dev/null \
@@ -179,7 +189,7 @@ if [[ $mode == render ]]; then
     esac
   }
   profile_ok "$sha" "$repo" "$TMP/profile.json" "${ctx:-$DEFAULT_CTX}" \
-    || die "profiles/ci-gate/$repo.json is missing or invalid at $sha; refusing to render a gate that would fail closed"
+    || die "${PROFILE_AMBIGUOUS:+ambiguous profile for $repo at $sha: ${PROFILE_AMBIGUOUS}differ only in case; }profiles/ci-gate/$repo.json is missing or invalid at $sha; refusing to render a gate that would fail closed"
   [[ ! -f $lock ]] || lock_check_schema   # refuse an untested lock before anything is written
   collect guards guard_files              # inspect every guard-named workflow before anything is written
   retired=(); [[ ! -f $lock ]] || collect retired retired_lock_keys
@@ -304,7 +314,7 @@ else
       esac
     fi
     if [[ -n $repo ]]; then
-      profile_ok "$pin" "$repo" "$TMP/profile.json" "$cctx" || flag profile-missing "profiles/ci-gate/$repo.json missing or invalid at pin ${pin:0:12}"
+      profile_ok "$pin" "$repo" "$TMP/profile.json" "$cctx" || flag profile-missing "${PROFILE_AMBIGUOUS:+ambiguous profile (${PROFILE_AMBIGUOUS}differ only in case): }profiles/ci-gate/$repo.json missing or invalid at pin ${pin:0:12}"
     fi
   fi
 fi

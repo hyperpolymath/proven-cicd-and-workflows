@@ -30,7 +30,7 @@ def entry($forbidden):
   ((keys - ["differential"] | sort) == ["checks", "repository", "schema_version"]) and
   ((has("differential") | not) or (.differential | type == "boolean")) and
   .schema_version == 2 and
-  (.repository | repository) and .repository == $repository and
+  (.repository | repository) and (.repository | ascii_downcase) == ($repository | ascii_downcase) and  # GitHub owner/repo names are case-insensitive; every other rule stays exact
   (.checks | type == "array" and length > 0 and
     all(.[]; entry($forbidden)) and
     length == (map([.workflow, .job]) | unique | length) and
