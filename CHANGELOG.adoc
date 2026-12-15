@@ -3,6 +3,20 @@
 
 == Unreleased
 
+=== Fixed: the scorecard PR job skipped on a merge-queue commit
+
+* `scorecard-reusable.yml`: the `pull-request` job (context `scorecard / Run Scorecard PR`) was guarded
+  `if: github.event_name == 'pull_request'`, so on a `merge_group` event it was SKIPPED, which GitHub counts as
+  passing, without scanning. It now also runs on `merge_group`, scanning the queue commit with the same fail-closed steps
+  (the checkout is verified to be the merge group's head commit); the publishing `scorecard` job no longer runs on a
+  queue ref; the queue run keeps the evidence artefact but does not upload to code scanning.
+* `tests/scorecard-queue.sh`: evaluates both jobs' `if:` for a `merge_group` event, asserts the scan step is unconditional,
+  that a run with no SARIF report fails, and fails on eight planted regressions.
+* Not verified here: that the pinned `ossf/scorecard-action` accepts a `merge_group` event. If it refuses one, the queue
+  run FAILS (never skips or passes unscanned) and the follow-up is a local-mode CLI scan on the queue commit.
+* `templates/scorecard-caller.yml` has no `merge_group` yet, so a consumer gets none of this until that template changes
+  (listed in `KNOWN_GAPS` of the template guard, see the templates change).
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
