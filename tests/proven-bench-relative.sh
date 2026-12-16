@@ -25,7 +25,8 @@ expect() { if [[ $RC == "$2" && ( -z ${3:-} || $OUT == *"$3"* ) ]]; then ok "$1"
 mk base 0.05; mk same 0.05; mk slow 0.15; mk bad_empty ""; : > "$work/bad_empty/cost"; rm -rf "$work/empty"; mkdir "$work/empty"
 echo "relative bench gate:"
 run eq    "$work/base" "$work/same" "$CMD"; expect 'equal head and base is OK (exit 0)' 0
-jq -e '.class=="OK" and .mode=="relative" and (.base|length)==5 and (.head|length)==5 and (.ci95|length)==2 and .median_ratio>0' <<<"$REC" >/dev/null 2>&1 \
+# 5 rounds, or 10 when the first attempt was Inconclusive on a busy machine (the gate then reruns once at 2N and records first_attempt)
+jq -e '.class=="OK" and .mode=="relative" and ((.base|length)==5 and (.head|length)==5 and (has("first_attempt")|not) or (.base|length)==10 and (.head|length)==10 and (.first_attempt.class=="Inconclusive")) and (.ci95|length)==2 and .median_ratio>0' <<<"$REC" >/dev/null 2>&1 \
   && ok 'the record carries per-round times, both medians, the ratio, the CI and the verdict' || no "record shape: $REC"
 [[ $OUT == *"RELATIVE mode"* && $OUT == *"rounds=5 base=["* ]] && ok 'the job log shows the mode and the per-round times' || no "log: $OUT"
 run slowh "$work/base" "$work/slow" "$CMD"; expect 'a slower head (sleep injected, 3x) is Unacceptable (exit 1)' 1 "Unacceptable"

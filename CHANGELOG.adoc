@@ -11,6 +11,14 @@
   `stalled` and `timed out` wording, fail-closed parsing and every other rule are unchanged. A completed run never times out.
 * Control: `tests/ci-gate.sh`, section "each run is timed from its OWN start" (fails on the old script, passes on this one).
 * Consumers pick this up only by re-pinning their ci-gate caller to a suite commit that contains it.
+=== Changed: the Rust and prover/gate caller templates run on the merge queue (2026-12-16)
+
+* `merge_group: types: [checks_requested]` added to `rust-ci-caller` and the `agda`, `creusot`, `kanren`, `lean-axioms`, `rocq`,
+  `spark` and `tla` gate caller templates (consumers receive it with their next template sync / pin bump). The callees do their
+  full check on a queue commit: none selects or ranges work by a pull-request value, and the subject is checked out at the
+  default ref (the queue commit). `tests/queue-ready-templates.sh` now also asserts that of the eight callees and the gate
+  scripts (with mutant controls), and its KNOWN_GAPS list shrinks to `scorecard-caller` (pending #260) and the stamped,
+  non-blocking `proven-coverage-collect`.
 
 === Changed: two consumer templates run on merge_group
 
