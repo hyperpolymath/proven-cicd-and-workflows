@@ -86,7 +86,26 @@ mut_wr "$SLOW"
 NOW_SAVED=$NOW; NOW=$((T0 + 181 * 60))
 expect "all required success, unrelated run active past the timeout" failure 1 "timed out after 180 min: Slow proofs"
 NOW=$((T0 + 179 * 60)); expect "one minute inside the timeout" pending 3
-NOW=$((T0 + 180 * 60)); expect "exactly at the timeout" failure 1 "timed out"
+NOW=$((T0 + 180 * 60 + 10)); expect "exactly at the timeout (the run's own age, from its own start)" failure 1 "timed out"
+NOW=$NOW_SAVED
+
+echo "== each run is timed from its OWN start, not from the oldest run of the commit (owner ruling 2026-12-16) =="
+# A head that stays unchanged for days: the oldest run is long completed, a scheduled run just started.
+NOW_SAVED=$NOW; NOW=$((T0 + 3 * 24 * 60 * 60))
+iso() { date -u -d "@$1" +%Y-%m-%dT%H:%M:%SZ; }
+reset; mut_wr ". + [r(15;\"Scorecard\";5;\"schedule\";\"in_progress\";\"$(iso $((NOW - 5 * 60)))\")]"
+expect "old completed run + fresh in-progress scheduled run (3 days after the head): pending, not timed out" pending 3 "waiting for 1 workflow runs: Scorecard"
+reset; mut_wr ". + [r(15;\"Scorecard\";5;\"schedule\";\"in_progress\";\"$(iso $((NOW - 179 * 60)))\")]"
+expect "a scheduled run 179 min old is still inside the timeout" pending 3
+reset; mut_wr ". + [r(15;\"Scorecard\";5;\"schedule\";\"in_progress\";\"$(iso $((NOW - 181 * 60)))\")]"
+expect "a run genuinely older than 180 min does time out" failure 1 "timed out after 180 min: Scorecard"
+reset; mut_wr ". + [r(15;\"Hypatia\";5;\"schedule\";\"queued\";\"$(iso $((NOW - 181 * 60)))\")]"
+expect "a queued run older than 180 min is stalled" failure 1 "stalled: never started within 180 min: Hypatia"
+reset; mut_wr ". + [r(15;\"Scorecard\";5;\"schedule\";\"in_progress\";\"$(iso $((NOW - 400 * 60)))\") | .run_started_at = \"$(iso $((NOW - 5 * 60)))\"]"
+expect "run_started_at (a rerun) is the run's own start, not its created_at" pending 3
+reset; mut_wr ". + [r(15;\"Old\";5;\"schedule\";\"in_progress\";\"$(iso $((NOW - 400 * 60)))\"), r(16;\"Fresh\";6;\"schedule\";\"in_progress\";\"$(iso $((NOW - 5 * 60)))\")]"
+expect "one overdue and one fresh run: the overdue one is named, the fresh one is not" failure 1 "timed out after 180 min: Old"
+case $DESC in *Fresh*) bad "the fresh run must not be named as timed out" ;; *) ok "the fresh run is not named" ;; esac
 NOW=$NOW_SAVED
 reset; mut_jb '[.[] | select(.name != "Lint")]'; mut_wr "$SLOW"
 expect "Lint has no job yet, another run is active" pending 3 "waiting for 1 workflow runs"
