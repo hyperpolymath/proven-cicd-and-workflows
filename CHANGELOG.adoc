@@ -3,6 +3,14 @@
 
 == Unreleased
 
+=== Changed: the suite's own pull_request workflows also run on the merge queue (2026-12-16)
+
+* `merge_group: types: [checks_requested]` added to `advisory-autofix-self-test`, `assurance-kernel`, `code-hygiene-self-test`,
+  `codeql`, `creusot-live-canary`, `language-gates-self-test`, `scorecard-self-test` and `secret-scanner-consumer-canaries`
+  (`proven-self` already had it; the six gate workflows are in #257). GitHub ignores `paths:` on merge_group, so the queue
+  runs each in full. `tests/own-workflows-queue-ready.sh` makes every own pull_request workflow carry a clean merge_group
+  (no PR-keyed `if:`, no PR-only value without a fallback, concurrency keyed on ref/sha/run) or sit on a shrinking KNOWN_GAPS list.
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`

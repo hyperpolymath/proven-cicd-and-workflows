@@ -4,6 +4,8 @@
 # Runs suite scripts only; nothing from a consumer is checked out.
 name: Scorecard self-test
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - 'actions/scorecard-check/**'
