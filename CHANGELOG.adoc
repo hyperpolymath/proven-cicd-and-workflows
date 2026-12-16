@@ -3,6 +3,15 @@
 
 == Unreleased
 
+=== Changed: CI gate times each run from its own start (owner ruling 2026-12-16)
+
+* `scripts/ci-gate-verdict.sh` measured the timeout from the OLDEST workflow run of the head commit. On a head that
+  stays unchanged for days every later scheduled run (Scorecard, Hypatia, Work queue) then counted as timed out.
+  Each active run is now aged from its own start (`run_started_at`, else `created_at`); the 180 min limit, the
+  `stalled` and `timed out` wording, fail-closed parsing and every other rule are unchanged. A completed run never times out.
+* Control: `tests/ci-gate.sh`, section "each run is timed from its OWN start" (fails on the old script, passes on this one).
+* Consumers pick this up only by re-pinning their ci-gate caller to a suite commit that contains it.
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
