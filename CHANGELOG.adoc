@@ -3,23 +3,14 @@
 
 == Unreleased
 
-=== Fixed: callers of renamed repositories (2026-12-15)
+=== Changed: CI gate times each run from its own start (owner ruling 2026-12-16)
 
-* GitHub Actions does not follow a repository rename: a `uses:` naming `hyperpolymath/cicd-suite` (now
-  `hyperpolymath/proven-cicd-and-workflows`) or `hyperpolymath/standards` (now `metadatastician/standards`) is rejected at
-  creation with 0 jobs. The renames are declared once in `config/repo-renames.json`.
-* `scripts/renamed-repo-refs.sh check` fails on any line-anchored `uses:` naming a mapped repository (`--verify-remote`
-  also checks the canonical name against the API redirect); `rewrite` repoints owner/repo only, keeping the path, the
-  `@SHA` and the rest of the line, idempotently. A rename whose target the estate admission policy refuses (`standards`) is
-  reported as needs-port instead of being rewritten into another dead caller (`--allow-unadmitted-targets` overrides). `standards` -> `metadatastician/standards` is admitted with a per-caller precondition (the caller's allowed-actions list widened from the canonical allowlist), printed on every use and never verified.
-* `templates/track-estate-audit.yml` now rewrites admitted renames in the consumer's workflows and fails the job when a
-  needs-port reference remains. `rollout_renamed_refs.sh` does the same across the local estate clones (dry run by default).
-* Suite-internal old-name references fixed (`docs/GOVERNANCE-AND-SONAR-REPAIR.adoc`,
-  `scripts/generate-lock-recovery-candidate.sh`); one reviewed exception remains in `config/renamed-repo-exceptions.json`
-  (`spark-gate.yml` -> the dead nested standards reusable).
-* A caller pinned before ccc2914 is re-pinned to it by the rewrite (`min_pin`, `--suite-clone`): older reusables do not accept the new name.
-* See `docs/RENAMED-REPO-REFS.adoc`.
-
+* `scripts/ci-gate-verdict.sh` measured the timeout from the OLDEST workflow run of the head commit. On a head that
+  stays unchanged for days every later scheduled run (Scorecard, Hypatia, Work queue) then counted as timed out.
+  Each active run is now aged from its own start (`run_started_at`, else `created_at`); the 180 min limit, the
+  `stalled` and `timed out` wording, fail-closed parsing and every other rule are unchanged. A completed run never times out.
+* Control: `tests/ci-gate.sh`, section "each run is timed from its OWN start" (fails on the old script, passes on this one).
+* Consumers pick this up only by re-pinning their ci-gate caller to a suite commit that contains it.
 === Changed: the Rust and prover/gate caller templates run on the merge queue (2026-12-16)
 
 * `merge_group: types: [checks_requested]` added to `rust-ci-caller` and the `agda`, `creusot`, `kanren`, `lean-axioms`, `rocq`,
