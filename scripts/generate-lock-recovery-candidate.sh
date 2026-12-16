@@ -94,7 +94,7 @@ git -C "$subject" diff --binary -- "$lock" > "$output/candidate.patch"
 [[ -s "$output/candidate.patch" ]] || { echo 'Empty patch is not a repair'; exit 1; }
 candidate_sha=$(sha256sum "$output/candidate-actions.lock" | cut -d ' ' -f1)
 jq -n --arg repo "$repository" --arg sha "$revision" --arg authority "$authority_sha" \
-  --arg producer "$producer_sha" --arg run "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-hyperpolymath/cicd-suite}/actions/runs/${GITHUB_RUN_ID:-unavailable}" \
+  --arg producer "$producer_sha" --arg run "${GITHUB_SERVER_URL:-https://github.com}/${GITHUB_REPOSITORY:-hyperpolymath/proven-cicd-and-workflows}/actions/runs/${GITHUB_RUN_ID:-unavailable}" \
   --arg tool "$version" --arg tool_sha256 "$tool_sha" --argjson tool_identity "$(cat "$tool_manifest")" \
   --arg original "$RECOVERY_ORIGINAL_LOCK_SHA256" --arg candidate "$candidate_sha" \
   '{schema_version:1,status:"candidate-created",repository:$repo,subject_sha:$sha,
