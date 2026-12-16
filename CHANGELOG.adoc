@@ -17,6 +17,28 @@
 * `templates/scorecard-caller.yml` has no `merge_group` yet, so a consumer gets none of this until that template changes
   (listed in `KNOWN_GAPS` of the template guard, see the templates change).
 
+=== Changed: the Rust and prover/gate caller templates run on the merge queue (2026-12-16)
+
+* `merge_group: types: [checks_requested]` added to `rust-ci-caller` and the `agda`, `creusot`, `kanren`, `lean-axioms`, `rocq`,
+  `spark` and `tla` gate caller templates (consumers receive it with their next template sync / pin bump). The callees do their
+  full check on a queue commit: none selects or ranges work by a pull-request value, and the subject is checked out at the
+  default ref (the queue commit). `tests/queue-ready-templates.sh` now also asserts that of the eight callees and the gate
+  scripts (with mutant controls), and its KNOWN_GAPS list shrinks to `scorecard-caller` (pending #260) and the stamped,
+  non-blocking `proven-coverage-collect`.
+
+=== Changed: two consumer templates run on merge_group
+
+* `templates/estate-audit-caller.yml` and `templates/secret-scanner-caller.yml` now carry
+  `merge_group: types: [checks_requested]`, so a consumer that syncs them gets the audit and the secret scan on a
+  merge-queue commit (a queue commit has no `pull_request` event). Neither template is a stamped artifact, so there is
+  no version or stamp to bump; consumers receive the change on their next sync (this repository touches no other).
+  Reviewed for queue hazards: no `paths` filters, no `if:` keyed on the pull request, no PR-derived ranges, the scanner
+  caller's concurrency group is keyed on `github.ref`.
+* `tests/queue-ready-templates.sh`: every caller template that triggers on `pull_request` must carry a clean
+  `merge_group`, or be on an explicit, justified `KNOWN_GAPS` list that can only shrink. A new template without
+  `merge_group` fails the test. Known gaps today: ten templates (seven language-gate callers, `rust-ci-caller`,
+  `scorecard-caller`, `proven-coverage-collect`).
+
 === Changed: CI gate hand-off is event-driven (owner ruling 2026-12-08)
 
 * `gate-pr` no longer turns *slow* into *red*. When the default branch has the event-driven caller (`workflow_run`
