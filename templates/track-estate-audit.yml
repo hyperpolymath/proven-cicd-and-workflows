@@ -77,11 +77,11 @@ jobs:
           # is newer than the first commit that accepts the new name (min_pin in the map, ccc2914): a bare rename of an older pin
           # fails closed. A rename whose target is NOT admitted would still be refused, so it is reported and fails this job
           # (after any PR is opened) instead of being rewritten into another dead caller.
-          RENAMES='hyperpolymath/cicd-suite|hyperpolymath/proven-cicd-and-workflows|true
-          hyperpolymath/standards|metadatastician/standards|false'
-          renamed_changed=0 stuck=0
+          RENAMES='hyperpolymath/cicd-suite|hyperpolymath/proven-cicd-and-workflows|true|
+          hyperpolymath/standards|metadatastician/standards|true|the live Actions allowed-actions list of the CALLER has been widened from the canonical estate allowlist (standards config/settings/actions-allowlist.json, pattern metadatastician/standards/.github/workflows/*@*): run standards scripts/widen-actions-allowlist.sh <repo> --apply'
+          renamed_changed=0 stuck=0 rename_note=''
           mapfile -t rfiles < <(find .github -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
-          while IFS='|' read -r old new admitted; do
+          while IFS='|' read -r old new admitted pre; do
             [ -n "$old" ] || continue
             esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
             re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
@@ -91,10 +91,14 @@ jobs:
                 sed -i -E "/\/\.github\/workflows\//s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$new" | sed 's/[&#\\]/\\&/g')\\4#I" "$f"
                 echo "$f: $old -> $new"
                 renamed_changed=1
+                if [ -n "$pre" ]; then
+                  rename_note="$rename_note Renamed $old -> $new (SHA kept); works only if $pre (not verifiable from a workflow: Actions settings are unreadable)."
+                  echo "::warning file=$f::$old -> $new works only if $pre"
+                fi
               fi
             done
           done <<< "$RENAMES"
-          while IFS='|' read -r old new admitted; do
+          while IFS='|' read -r old new admitted pre; do
             [ -n "$old" ] || continue
             esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
             re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
@@ -168,7 +172,7 @@ jobs:
             echo "::error::Push refused: writing under .github/workflows/ needs the AUTOMATION_TOKEN secret described above."
             exit 1
           fi
-          body="Moves every cicd-suite reusable this repository calls to cicd-suite \`${head:0:7}\`: https://github.com/hyperpolymath/proven-cicd-and-workflows/commit/$head. This PR's own gate runs are the check. Opened by \`track-estate-audit.yml\`."
+          body="Moves every cicd-suite reusable this repository calls to cicd-suite \`${head:0:7}\`: https://github.com/hyperpolymath/proven-cicd-and-workflows/commit/$head. This PR's own gate runs are the check. Opened by \`track-estate-audit.yml\`.${rename_note:+ $rename_note}"
           if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
             gh pr edit "$BRANCH" --title "ci(cicd-suite): track cicd-suite ${head:0:7}" --body "$body"
           else

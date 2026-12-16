@@ -26,7 +26,8 @@
 #          kept byte for byte) and the rest of the line are untouched, and a second run changes nothing. A mapped repo
 #          whose target is not admitted by the estate Actions policy (target_admitted: false) is NOT rewritten, because
 #          the result would still be refused: it is listed as needs-port and the exit status is 1. --allow-unadmitted-targets
-#          rewrites those too (an explicit owner decision). Exit 0 when nothing is left naming a renamed repo.
+#          rewrites those too (an explicit owner decision). precondition (optional string per map entry): something outside the
+#          repository that must hold for the new name to work; it is printed (PRECONDITION line) whenever that entry is used. Exit 0 when nothing is left naming a renamed repo.
 #          min_pin (optional, 40 hex, per map entry): the earliest suite commit whose reusables work under the NEW name.
 #          A caller pinned at a full SHA that is not a descendant of min_pin would fail closed after a bare rename, so the
 #          rewrite re-pins it to min_pin (and says so); a pin at or after min_pin is kept byte for byte. Deciding needs
@@ -60,7 +61,7 @@ command -v jq > /dev/null || die "jq is required"
 jq -e '
   def coord: type == "string" and test("^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$");
   .schema == "proven/repo-renames/v1" and (.renames | type == "array" and length > 0)
-  and (.renames | all(.[]; (.from | coord) and (.to | coord) and (.target_admitted | type == "boolean")
+  and (.renames | all(.[]; (.from | coord) and (.to | coord) and (.target_admitted | type == "boolean") and ((.precondition == null) or (.precondition | type == "string" and length > 0))
         and ((.min_pin == null) or (.min_pin | type == "string" and test("^[0-9a-f]{40}$")))
         and ((.from | ascii_downcase) != (.to | ascii_downcase))))
   and ([.renames[].from | ascii_downcase] | (length == (unique | length)))
@@ -69,7 +70,17 @@ jq -e '
 mapfile -t froms < <(jq -r '.renames[].from' "$map")
 mapfile -t tos < <(jq -r '.renames[].to' "$map")
 mapfile -t adm < <(jq -r '.renames[].target_admitted' "$map")
-mapfile -t minpin < <(jq -r '.renames[].min_pin // ""' "$map")
+mapfile -t minpin < <(jq -r '.renames[] | (.min_pin // "")' "$map")
+mapfile -t precond < <(jq -r '.renames[] | (.precondition // "")' "$map")
+declare -A hit=()
+# a rename that works only where something outside the repository holds (precondition) says so, once per run, per entry used
+precondition_notes() {
+  local i
+  for i in "${!froms[@]}"; do
+    [[ -n ${hit[$i]:-} && -n ${precond[$i]:-} ]] || continue
+    echo "PRECONDITION ${froms[$i]} -> ${tos[$i]}: ${precond[$i]} (cannot be verified from here: Actions settings are unreadable from a session; the old coordinate is dead for every caller, so the repoint is never worse)"
+  done
+}
 
 # the files to read
 files=()
@@ -126,7 +137,7 @@ if [[ $mode == rewrite ]]; then
           fi
         done < <(grep -n -i -E "$re" "$f")
       fi
-      if ! cmp -s "$f" "$tmp"; then cat "$tmp" > "$f"; changed=$((changed + 1)); echo "rewrote $f: ${froms[$i]} -> $to"; fi
+      if ! cmp -s "$f" "$tmp"; then cat "$tmp" > "$f"; changed=$((changed + 1)); hit[$i]=1; echo "rewrote $f: ${froms[$i]} -> $to"; fi
       rm -f "$tmp"
     done
   done
@@ -140,6 +151,7 @@ if [[ $mode == rewrite ]]; then
       done < <(grep -n -i -E "$(ref_re "${froms[$i]}")" "$f" 2> /dev/null)
     done
   done
+  precondition_notes
   echo "renamed-repo-refs: $changed file(s) rewritten, $left reference(s) left that a rename cannot fix"
   ((left == 0)); exit
 fi
@@ -159,7 +171,7 @@ bad=0 known=0
 for rec in ${found[@]+"${found[@]}"}; do
   IFS=$'\t' read -r f n i text <<<"$rec"
   kind=$([[ ${adm[$i]} == true ]] && echo auto-fixable || echo needs-port)
-  matched=''
+  matched=''; hit[$i]=1
   if ((exc_n > 0)); then
     for ((k = 0; k < exc_n; k++)); do
       ef=$(jq -r ".exceptions[$k].file" "$exceptions"); efrom=$(jq -r ".exceptions[$k].from" "$exceptions"); em=$(jq -r ".exceptions[$k].match" "$exceptions")
@@ -178,6 +190,7 @@ for ((k = 0; k < exc_n; k++)); do
   [[ -n ${used_exc[$k]:-} ]] || { stale=$((stale + 1)); echo "STALE exception $(jq -c ".exceptions[$k] | {file, from, match}" "$exceptions"): it matches no reference; remove it from the ledger"; }
 done
 
+precondition_notes
 # --verify-remote: canonical-name check of every distinct owner/repo these files `uses:`
 remote_bad=0
 if ((verify)); then

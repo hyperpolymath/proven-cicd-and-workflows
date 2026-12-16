@@ -44,18 +44,31 @@ grep -q "== $t/estate/old" <<<"$out" && ok || bad "dry run names old"
 grep -q "== $t/estate/clean" <<<"$out" && bad "clean repo listed" || ok
 cmp -s "$t/estate/old/.github/workflows/ci.yml" "$t/estate/old.orig" && ok || bad "dry run modified a file"
 
-out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "apply exits 1 while standards needs a port" "$?" 1
+out=$("$root/rollout_renamed_refs.sh" 2>&1)
+grep -q "PRECONDITION hyperpolymath/standards -> metadatastician/standards: .*widen-actions-allowlist.sh.*cannot be verified" <<<"$out" && ok || bad "dry run does not print the standards precondition"
+out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "apply finishes (standards is admitted with a precondition)" "$?" 0
 grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$sha # cicd-suite main" "$t/estate/old/.github/workflows/ci.yml" && ok || bad "old not rewritten with SHA kept"
-grep -q "hyperpolymath/standards/" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "unadmitted target rewritten without opt-in"
+grep -q "uses: metadatastician/standards/.github/workflows/y.yml@$sha" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "standards not repointed with SHA kept"
+grep -q "PRECONDITION hyperpolymath/standards" <<<"$out" && ok || bad "apply does not print the precondition"
 grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$FLOOR # pre-floor" "$t/estate/oldpin/.github/workflows/ci.yml" && ok || bad "pre-floor pin not re-pinned to the floor"
 grep -q "re-pinned.*oldpin" <<<"$out" && ok || bad "re-pin not announced"
-grep -q "NEEDS-PORT\|need a port" <<<"$out" && ok || bad "no needs-port report"
 [ -z "$(git -C "$t/estate/old" log 2>/dev/null)" ] && ok || bad "script committed something"
-
-out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "second apply: only standards remains" "$?" 1
+out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "second apply: nothing left" "$?" 0
 grep -q "== $t/estate/old" <<<"$out" && bad "idempotency: old re-listed" || ok
+
+# an entry whose target is NOT admitted stays needs-port (a suite whose map says so), unless the owner opts in
+suite2="$t/suite2"; cp -r "$suite" "$suite2"
+jq '(.renames[] | select(.from == "hyperpolymath/standards") | .target_admitted) = false' "$suite/config/repo-renames.json" > "$suite2/config/repo-renames.json"
+mk std2 "jobs:
+  a:
+    uses: hyperpolymath/standards/.github/workflows/y.yml@$sha"
+export CICD_SUITE="$suite2"
+out=$("$root/rollout_renamed_refs.sh" --apply 2>&1); eq "unadmitted target: apply exits 1" "$?" 1
+grep -q "hyperpolymath/standards/" "$t/estate/std2/.github/workflows/ci.yml" && ok || bad "unadmitted target rewritten without opt-in"
+grep -q "NEEDS-PORT\|need a port" <<<"$out" && ok || bad "no needs-port report"
 "$root/rollout_renamed_refs.sh" --apply --allow-unadmitted-targets >/dev/null 2>&1; eq "apply with opt-in finishes" "$?" 0
-grep -q "metadatastician/standards/.github/workflows/y.yml@$sha" "$t/estate/std/.github/workflows/ci.yml" && ok || bad "standards not repointed with opt-in"
+grep -q "metadatastician/standards/.github/workflows/y.yml@$sha" "$t/estate/std2/.github/workflows/ci.yml" && ok || bad "unadmitted target not repointed with opt-in"
+export CICD_SUITE="$suite"
 "$root/rollout_renamed_refs.sh" >/dev/null 2>&1; eq "clean estate dry run exits 0" "$?" 0
 
 # the suite clone itself is skipped
@@ -71,7 +84,7 @@ tpl="$root/templates/track-estate-audit.yml"
 blk=$(awk '/# >>> renamed-repos/{f=1} f{print} /# <<< renamed-repos/{f=0}' "$tpl" | sed 's/^          //')
 [ -n "$blk" ] && ok || bad "marker block missing"
 embedded=$(sed -n "/^RENAMES='/,/'\$/p" <<<"$blk" | sed "s/^RENAMES='//; s/'\$//" | sed 's/^ *//' | sort)
-want=$(jq -r '.renames[] | select(.target_admitted != null) | "\(.from)|\(.to)|\(.target_admitted)"' "$root/config/repo-renames.json" | sort)
+want=$(jq -r '.renames[] | select(.target_admitted != null) | "\(.from)|\(.to)|\(.target_admitted)|\(.precondition // "")"' "$root/config/repo-renames.json" | sort)
 eq "tracker map equals config/repo-renames.json" "$embedded" "$want"
 
 fx="$t/fx"; mkdir -p "$fx/.github/workflows" "$fx/.github/actions/z"
@@ -90,7 +103,8 @@ printf 'runs:\n  using: composite\n  steps:\n    - uses: hyperpolymath/cicd-suit
 runblk(){ (cd "$fx" && set +e; eval "$blk"; echo "changed=$renamed_changed stuck=$stuck") 2>&1; }
 r=$(runblk)
 grep -q "changed=1 stuck=1" <<<"$r" && ok || bad "tracker block result: $r"
-grep -q "::error file=.github/workflows/a.yml,line=9::" <<<"$r" && ok || bad "stuck standards ref not annotated: $r"
+grep -q "uses: metadatastician/standards/.github/workflows/y.yml@$sha" "$fx/.github/workflows/a.yml" && ok || bad "tracker did not repoint the admitted standards ref"
+grep -q "::warning file=.github/workflows/a.yml::hyperpolymath/standards -> metadatastician/standards works only if" <<<"$r" && ok || bad "tracker did not print the precondition: $r"
 grep -c "proven-cicd-and-workflows" "$fx/.github/workflows/a.yml" | grep -qx 2 && ok || bad "tracker rewrote wrong count"
 grep -q "proven-cicd-and-workflows/.github/workflows/x.yml@$sha # keep" "$fx/.github/workflows/a.yml" && ok || bad "tracker lost SHA/comment"
 grep -q "uses: \"hyperpolymath/proven-cicd-and-workflows/.github/workflows/q.yml@$sha\"" "$fx/.github/workflows/a.yml" && ok || bad "tracker mixed-case/quoted not rewritten"

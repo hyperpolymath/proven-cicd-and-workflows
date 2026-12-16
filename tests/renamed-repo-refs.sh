@@ -15,6 +15,7 @@ command -v jq > /dev/null || { echo "renamed-repo-refs: jq is required"; exit 2;
 S1=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa; S2=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; S3=cccccccccccccccccccccccccccccccccccccccc
 OLD=hyperpolymath/cicd-suite NEW=hyperpolymath/proven-cicd-and-workflows STD=hyperpolymath/standards
 jq 'del(.renames[].min_pin)' "$root/config/repo-renames.json" > "$work/nopin.json"
+jq '(.renames[] | select(.from == "hyperpolymath/standards") | .target_admitted) = false | del(.renames[].precondition)' "$work/nopin.json" > "$work/unadm.json"
 
 # ---- a planted estate: every old-name form that must be found and rewritten ----------------------------------------------
 mkdir -p "$work/plant/.github/workflows" "$work/plant/.github/actions/x"
@@ -102,16 +103,28 @@ YML
 chk "comments, a longer repo name, another owner's same-named repo, local, actions/*, prose, run: text and a checkout repository: are NOT flagged" "$(bash "$tool" check "$work/clean" > /dev/null; echo $?)" 0
 cp -r "$work/clean" "$work/clean2"; bash "$tool" rewrite --map "$work/nopin.json" "$work/clean2" > /dev/null; diff -r "$work/clean" "$work/clean2" > /dev/null && ok "rewrite leaves every one of those lines untouched" || no "rewrite touched a line it must not"
 
-# ---- the unadmitted target (standards -> metadatastician is refused by the estate policy) ---------------------------------
+# ---- an unadmitted target (a map entry with target_admitted:false is reported needs-port, never rewritten) ----------------
 mkdir -p "$work/std/.github/workflows"
 printf 'jobs:\n  t:\n    uses: %s/.github/workflows/spark-theatre-gate.yml@%s\n' "$STD" "$S1" > "$work/std/.github/workflows/s.yml"
-out=$(bash "$tool" check "$work/std"); chk "check flags hyperpolymath/standards as needs-port" "$(grep -c '\[needs-port\]' <<<"$out")" 1
-cp -r "$work/std" "$work/std1"; out=$(bash "$tool" rewrite --map "$work/nopin.json" "$work/std1"); rc=$?
-chk "rewrite does NOT repoint it (the result would still be refused) and exits 1" "$rc" 1
+out=$(bash "$tool" check --map "$work/unadm.json" "$work/std"); chk "check flags an unadmitted target as needs-port" "$(grep -c '\[needs-port\]' <<<"$out")" 1
+cp -r "$work/std" "$work/std1"; out=$(bash "$tool" rewrite --map "$work/unadm.json" "$work/std1"); rc=$?
+chk "rewrite does NOT repoint it and exits 1" "$rc" 1
 grep -q "NEEDS-PORT" <<<"$out" && diff -r "$work/std" "$work/std1" > /dev/null && ok "it is listed NEEDS-PORT and the file is untouched" || no "needs-port handling wrong"
-cp -r "$work/std" "$work/std2"; bash "$tool" rewrite --map "$work/nopin.json" --allow-unadmitted-targets "$work/std2" > /dev/null; rc=$?
+cp -r "$work/std" "$work/std2"; bash "$tool" rewrite --map "$work/unadm.json" --allow-unadmitted-targets "$work/std2" > /dev/null; rc=$?
 chk "--allow-unadmitted-targets (the owner's explicit choice) repoints it and exits 0" "$rc" 0
 grep -q "uses: metadatastician/standards/.github/workflows/spark-theatre-gate.yml@$S1" "$work/std2/.github/workflows/s.yml" && ok "with the SHA kept" || no "the standards rewrite lost or changed the SHA"
+
+# ---- the shipped map: standards -> metadatastician is admitted WITH a precondition (admission is per caller) ---------------
+out=$(bash "$tool" check "$work/std"); chk "shipped map: standards is auto-fixable, not needs-port" "$(grep -c '\[auto-fixable\]' <<<"$out")/$(grep -c 'needs-port' <<<"$out")" "1/0"
+grep -q "PRECONDITION hyperpolymath/standards -> metadatastician/standards: .*widen-actions-allowlist.sh.*cannot be verified" <<<"$out" && ok "check prints the precondition and says it cannot be verified" || no "no precondition in check output: $out"
+cp -r "$work/std" "$work/std3"; out=$(bash "$tool" rewrite --map "$root/config/repo-renames.json" "$work/std3"); rc=$?
+chk "rewrite repoints it (SHA kept) and exits 0" "$rc" 0
+grep -q "uses: metadatastician/standards/.github/workflows/spark-theatre-gate.yml@$S1" "$work/std3/.github/workflows/s.yml" && ok "standards rewritten with the SHA byte for byte" || no "standards rewrite wrong"
+grep -q "PRECONDITION hyperpolymath/standards" <<<"$out" && ok "rewrite prints the precondition too" || no "no precondition in rewrite output"
+out2=$(bash "$tool" rewrite "$work/std3"); grep -q PRECONDITION <<<"$out2" && no "a no-op rewrite repeated the precondition" || ok "a second rewrite is silent about it (nothing used the entry)"
+printf 'jobs:\n  t:\n    uses: %s/.github/workflows/x.yml@%s\n' "$NEW" "$S1" > "$work/clean/.github/workflows/zz.yml"; out=$(bash "$tool" check "$work/clean"); rm -f "$work/clean/.github/workflows/zz.yml"
+grep -q PRECONDITION <<<"$out" && no "precondition printed for a clean tree" || ok "no precondition noise when no standards reference exists"
+chk "a non-string precondition is refused (exit 2)" "$(jq '(.renames[1].precondition) = 5' "$root/config/repo-renames.json" > "$work/badpre.json"; bash "$tool" check --map "$work/badpre.json" "$work/clean" > /dev/null 2>&1; echo $?)" 2
 
 # ---- the exceptions ledger -----------------------------------------------------------------------------------------------
 ledger() { printf '{"schema":"proven/repo-renames-exceptions/v1","exceptions":[%s]}\n' "$1" > "$work/ledger.json"; }
@@ -187,6 +200,14 @@ out=$(bash "$tool" rewrite --map "$work/pinmap.json" "$work/pin-noclone"); rc=$?
 chk "without --suite-clone no SHA-pinned line is rewritten (exit 1)" "$rc" 1
 grep -q "uses: $OLD/.github/workflows/x.yml@$NEWPIN" "$work/pin-noclone/.github/workflows/p.yml" && ok "the pin cannot be compared, so the old name stays (never a bare rename of an unprovable pin)" || no "renamed without a clone"
 grep -q "uses: $NEW/.github/workflows/x.yml@main" "$work/pin-noclone/.github/workflows/p.yml" && ok "yet @main is renamed without a clone" || no "@main not renamed without clone"
+# min_pin / precondition belong to THEIR entry even when an earlier entry has none (alignment of the per-entry arrays)
+printf '%s\n' '{"schema":"proven/repo-renames/v1","renames":[{"from":"acme/a","to":"acme/b","target_admitted":true},{"from":"acme/c","to":"acme/d","target_admitted":true,"min_pin":"'"$FLOOR"'","precondition":"p must hold"}]}' > "$work/order.json"
+mkdir -p "$work/ord/.github/workflows"
+printf 'jobs:\n  a:\n    uses: acme/a/.github/workflows/x.yml@%s\n  c:\n    uses: acme/c/.github/workflows/x.yml@%s\n' "$OLDPIN" "$OLDPIN" > "$work/ord/.github/workflows/o.yml"
+out=$(bash "$tool" rewrite --map "$work/order.json" --suite-clone "$suite" "$work/ord"); rc=$?
+grep -q "uses: acme/b/.github/workflows/x.yml@$OLDPIN" "$work/ord/.github/workflows/o.yml" && ok "an entry without min_pin keeps its pin" || no "entry 0 was re-pinned or not renamed"
+grep -q "uses: acme/d/.github/workflows/x.yml@$FLOOR" "$work/ord/.github/workflows/o.yml" && ok "the second entry's min_pin applies to the second entry" || no "second entry's min_pin misapplied"
+grep -q "PRECONDITION acme/c -> acme/d: p must hold" <<<"$out" && ok "and so does its precondition" || no "precondition misaligned: $out"
 chk "the shipped map floors cicd-suite at ccc2914" "$(jq -r '.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin' "$root/config/repo-renames.json")" ccc291461f2a0eecc96112c186a6bcab8720341e
 jq '(.renames[0].min_pin) = "abc"' "$root/config/repo-renames.json" > "$work/badpin.json"
 chk "a malformed min_pin is refused (exit 2)" "$(bash "$tool" check --map "$work/badpin.json" "$work/clean" > /dev/null 2>&1; echo $?)" 2

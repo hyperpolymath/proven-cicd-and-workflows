@@ -11,7 +11,7 @@
 * `scripts/renamed-repo-refs.sh check` fails on any line-anchored `uses:` naming a mapped repository (`--verify-remote`
   also checks the canonical name against the API redirect); `rewrite` repoints owner/repo only, keeping the path, the
   `@SHA` and the rest of the line, idempotently. A rename whose target the estate admission policy refuses (`standards`) is
-  reported as needs-port instead of being rewritten into another dead caller (`--allow-unadmitted-targets` overrides).
+  reported as needs-port instead of being rewritten into another dead caller (`--allow-unadmitted-targets` overrides). `standards` -> `metadatastician/standards` is admitted with a per-caller precondition (the caller's allowed-actions list widened from the canonical allowlist), printed on every use and never verified.
 * `templates/track-estate-audit.yml` now rewrites admitted renames in the consumer's workflows and fails the job when a
   needs-port reference remains. `rollout_renamed_refs.sh` does the same across the local estate clones (dry run by default).
 * Suite-internal old-name references fixed (`docs/GOVERNANCE-AND-SONAR-REPAIR.adoc`,

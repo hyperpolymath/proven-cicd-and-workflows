@@ -14,8 +14,9 @@
       "from": "hyperpolymath/standards",
       "to": "metadatastician/standards",
       "renamed": "2026-10",
-      "target_admitted": false,
-      "evidence": "Observed once, on this repository as the caller (run 41146769214, 2026-10-30, secret-scanner-legacy.yml, startup_failure): 'workflows must be owned by hyperpolymath or match the caller's allowed patterns'. The rule is per CALLING repository, so a caller whose allowed patterns include metadatastician/standards is admitted (plasma #130 reports Governance/Hypatia/secret-scanner running at that name, relayed, not verified here). Admission of this repository as a caller at the new name has not been re-measured since 2026-10-30; until it is, the safe default stays needs-port."
+      "target_admitted": true,
+      "evidence": "Admission is per CALLER, not per path. Run 41146769214 (this repo as caller, 2026-10-30, secret-scanner-legacy.yml, startup_failure) was rejected with 'workflows must be owned by hyperpolymath or match the caller's allowed patterns': that caller's live list had not been widened from the canonical allowlist (transfer_note 2026-10-28). Hub-read evidence, not verified here: on plasma #130 (head 591c0f1) governance-reusable.yml and hypatia-scan-reusable.yml at metadatastician/standards, SHAs unchanged, STARTED and RAN, and secret-scanner-reusable.yml has been green there since #120, because plasma's live list holds metadatastician/*. The old coordinate is dead for every caller, so repointing cannot make a caller worse; it works where the precondition holds. Actions settings are unreadable from a session, so the precondition is printed per repo and never verified.",
+      "precondition": "the live Actions allowed-actions list of the CALLER has been widened from the canonical estate allowlist (standards config/settings/actions-allowlist.json, pattern metadatastician/standards/.github/workflows/*@*): run standards scripts/widen-actions-allowlist.sh <repo> --apply"
     }
   ]
 }

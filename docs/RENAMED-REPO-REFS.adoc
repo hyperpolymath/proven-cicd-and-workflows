@@ -13,10 +13,7 @@ CI is silently dead.
 |===
 | from | to | admitted | note
 | `hyperpolymath/cicd-suite` | `hyperpolymath/proven-cicd-and-workflows` | yes | renamed 2026-11-09
-| `hyperpolymath/standards` | `metadatastician/standards` | *no* | the Actions policy of THIS repository as caller refused this target
-  when measured (the rule is per calling repository: owner hyperpolymath, or the caller's allowed patterns; another caller, e.g. plasma, may admit it) (`docs/SCANNER-STARTUP-AND-PARITY.adoc`, run 41146769214), so a repoint would only trade one dead caller
-  for another. It is reported as needs-port: vendor/port the reusable under an admitted owner, as was done for
-  `scorecard-reusable` and `secret-scanner-legacy`.
+| `hyperpolymath/standards` | `metadatastician/standards` | yes, *with a precondition* | admission is per CALLER, not per path: the caller's live Actions allowed-actions list must have been widened from the canonical estate allowlist (standards `config/settings/actions-allowlist.json`, pattern `metadatastician/standards/.github/workflows/*@*`; run standards `scripts/widen-actions-allowlist.sh <repo> --apply`). Run 41146769214 (this repo as caller, 2026-10-30) was rejected because that caller had not been widened; plasma #130 shows callers that were widened start and run at the new name (hub-read, SHAs unchanged). Actions settings are unreadable from a session, so the tools print the precondition (`PRECONDITION` line, per repo in the rollout) and never verify it. The old coordinate is dead for every caller, so a repoint is never worse.
 |===
 
 == Pin floor (`min_pin`)
