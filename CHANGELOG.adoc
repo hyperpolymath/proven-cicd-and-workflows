@@ -3,15 +3,19 @@
 
 == Unreleased
 
-=== Changed: the suite is merge-queue ready (owner ruling 2026-12-15)
+=== Fixed: the scorecard PR job skipped on a merge-queue commit
 
-* The suite's own `ci-gate-caller.yml` now runs on `merge_group: types: [checks_requested]`, as its template already
-  did, and `tests/ci-gate-merge-group.sh` fails if its triggers drift from the template's (apart from the documented
-  `workflow_run` list) or if either caller's `gate` job would skip a merge_group event.
-* The five native workflows its gate waits on (`main-estate-audit.yml`, `proven-lock-gate.yml`, `secret-scanner.yml`,
-  `secret-scanner-self-test.yml`, `secret-scanner-legacy.yml`) run on `merge_group` too. `proven-lock-gate.yml` moved
-  from the 0.3.2 to the 0.3.3 stamped template by the applier's rewrite (its `PROVEN_SHA` now names the commit whose
-  template is installed). `tests/queue-ready-workflows.sh` pins the five and fails on planted queue hazards.
+* `scorecard-reusable.yml`: the `pull-request` job (context `scorecard / Run Scorecard PR`) was guarded
+  `if: github.event_name == 'pull_request'`, so on a `merge_group` event it was SKIPPED, which GitHub counts as
+  passing, without scanning. It now also runs on `merge_group`, scanning the queue commit with the same fail-closed steps
+  (the checkout is verified to be the merge group's head commit); the publishing `scorecard` job no longer runs on a
+  queue ref; the queue run keeps the evidence artefact but does not upload to code scanning.
+* `tests/scorecard-queue.sh`: evaluates both jobs' `if:` for a `merge_group` event, asserts the scan step is unconditional,
+  that a run with no SARIF report fails, and fails on eight planted regressions.
+* Not verified here: that the pinned `ossf/scorecard-action` accepts a `merge_group` event. If it refuses one, the queue
+  run FAILS (never skips or passes unscanned) and the follow-up is a local-mode CLI scan on the queue commit.
+* `templates/scorecard-caller.yml` has no `merge_group` yet, so a consumer gets none of this until that template changes
+  (listed in `KNOWN_GAPS` of the template guard, see the templates change).
 
 === Changed: CI gate times each run from its own start (owner ruling 2026-12-16)
 
