@@ -1,0 +1,55 @@
+= Renamed repositories in `uses:`
+:toc:
+
+GitHub Actions resolves `uses: owner/repo/...` by name and does *not* follow a repository rename or transfer. A caller
+that still names the old coordinate is rejected when the run is created: the workflow shows 0 jobs and the repository's
+CI is silently dead.
+
+== The map
+
+`config/repo-renames.json` (`proven/repo-renames/v1`) is the only list:
+
+[cols="3,3,1,3"]
+|===
+| from | to | admitted | note
+| `hyperpolymath/cicd-suite` | `hyperpolymath/proven-cicd-and-workflows` | yes | renamed 2026-11-09
+| `hyperpolymath/standards` | `metadatastician/standards` | yes, *with a precondition* | admission is per CALLER, not per path: the caller's live Actions allowed-actions list must have been widened from the canonical estate allowlist (standards `config/settings/actions-allowlist.json`, pattern `metadatastician/standards/.github/workflows/*@*`; run standards `scripts/widen-actions-allowlist.sh <repo> --apply`). Run 41146769214 (this repo as caller, 2026-10-30) was rejected because that caller had not been widened; plasma #130 shows callers that were widened start and run at the new name (hub-read, SHAs unchanged). Actions settings are unreadable from a session, so the tools print the precondition (`PRECONDITION` line, per repo in the rollout) and never verify it. The old coordinate is dead for every caller, so a repoint is never worse.
+|===
+
+== Pin floor (`min_pin`)
+
+A bare rename of an *old pin* does not work: reusables before 1fd5e63 (#94) recognise only the old name, so with the new
+name their detect job fails closed ("NO CHECK WAS PERFORMED"); 1fd5e63 accepts it but its creusot source-facts reader
+fails to build inside a caller with a root `[workspace]`; ccc2914 (#143) fixes that. The map therefore carries
+`min_pin: ccc2914...` for the cicd-suite entry, and `rewrite --suite-clone DIR` re-pins any full-SHA caller that is not a
+descendant of it to the floor (newer pins are kept byte for byte). A pin the clone cannot judge is not rewritten
+(`NEEDS-PIN-CHECK`, fail closed): the clone must be a FULL clone (not shallow) holding both the pin and the floor, and an ancestry error is not read as "older"; `@main`/placeholders have no pin and are only renamed. The tracker renames workflow
+`*.yml` callers only, because its pin loop (also `*.yml` only) then moves them to HEAD (newer than the floor); other lines are flagged.
+
+== Tools
+
+* `scripts/renamed-repo-refs.sh check PATH...` -- exit 0 clean, 1 found, 2 error; prints `FILE:LINE: old -> new
+  [auto-fixable|needs-port]`. `--verify-remote` additionally asks the API whether the old name redirects (fails) and the
+  new one is canonical. `--exceptions FILE` accepts reviewed, reasoned, non-stale entries (suite only).
+* `scripts/renamed-repo-refs.sh rewrite PATH...` -- repoints owner/repo of line-anchored `uses:` lines only; path, `@SHA`
+  and trailing text are kept byte-for-byte; idempotent.
+* `templates/track-estate-audit.yml` -- the weekly consumer bot carries the admitted entries between
+  `# >>> renamed-repos` markers and applies them with the pin bump; it opens its PR first, then fails the job if a
+  needs-port reference remains. `tests/rollout-renamed-refs.sh` pins the block to the map.
+* `rollout_renamed_refs.sh` -- the same across local estate clones, passing the suite clone so pins are judged.
+
+== Estate rollout
+
+----
+CICD_SUITE=/path/to/proven-cicd-and-workflows HYPER_REPOS=/path/to/hyper-repos \
+  ./rollout_renamed_refs.sh            # dry run: lists every stale caller, writes nothing
+CICD_SUITE=... HYPER_REPOS=... ./rollout_renamed_refs.sh --apply   # rewrites files, uncommitted
+----
+
+Review and commit per repository (signed). `standards` references remain and exit 1 until ported; use
+`--allow-unadmitted-targets` only if the policy has been widened.
+
+== Not covered
+
+Legacy allow-lists that deliberately accept the old name for already-pinned commits, `repository:` checkout lines (git
+follows the redirect), historical docs/fixtures and trailing `# cicd-suite main` comments are left as they are.
