@@ -70,7 +70,10 @@ exit 2. An absent Cargo manifest is explicitly not applicable to Rust only,
 not an excuse to skip the other scanners.
 
 For PRs, shell ignore globs are read from the trusted base materialised by
-the scanner, not a newly added head ignore file. New supplementary code is
+the scanner, not a newly added head ignore file. A merge-queue commit is treated the
+same way, with its trusted base taken from `github.event.merge_group.base_sha`
+(`MG_BASE`, with `MG_HEAD` the queue commit); an unresolvable base refuses a verdict
+(exit 2) instead of falling back to the queued commit's own rules. New supplementary code is
 covered by both differential fixtures and the real-detector integration
 fixtures in the self-test workflow. The currently published reusable pin
 continues selecting d285b0a until this implementation is published on main.

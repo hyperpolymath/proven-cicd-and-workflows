@@ -27,6 +27,8 @@ runs:
         HEAD_SHA: ${{ inputs.head-sha }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
         PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        MG_BASE: ${{ github.event.merge_group.base_sha }}
+        MG_HEAD: ${{ github.event.merge_group.head_sha }}
       run: |
         set -euo pipefail
         bash "$ACTION_DIR/install.sh" "$RUNNER_TEMP/suite-gitleaks"
