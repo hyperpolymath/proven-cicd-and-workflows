@@ -116,7 +116,7 @@ jobs:
           # <<< renamed-repos
 
           # Every caller of a cicd-suite reusable, with the SHA it pins.
-          mapfile -t callers < <(grep -lE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}' .github/workflows/*.yml 2>/dev/null || true)
+          mapfile -t callers < <(grep -lE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-fA-F]{40}' .github/workflows/*.yml 2>/dev/null || true)
           # A repository with no cicd-suite caller can still have renamed references (a standards-only consumer): then the
           # PR is rename-only and no suite HEAD is needed.
           if [ "${#callers[@]}" -eq 0 ] && [ "$renamed_changed" -eq 0 ]; then
@@ -138,7 +138,7 @@ jobs:
           for caller in "${callers[@]}"; do
             while IFS= read -r pinned; do
               [ -n "$pinned" ] || continue
-              if [ "$pinned" = "$head" ]; then
+              if [ "${pinned,,}" = "$head" ]; then
                 echo "$caller: already at cicd-suite HEAD ${head:0:7}"
                 continue
               fi
@@ -148,7 +148,7 @@ jobs:
               # another owner (a fork) stays as it is.
               sed -i -E "s#(uses:[[:space:]]*[\"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@)$pinned#\1$head#g" "$caller"
               changed=1
-            done < <(grep -oE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}' "$caller" | sed 's/.*@//' | sort -u)
+            done < <(grep -oE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-fA-F]{40}' "$caller" | sed 's/.*@//' | sort -u)
           done
           if [ "$changed" -eq 0 ]; then
             echo "Every cicd-suite pin is at HEAD."

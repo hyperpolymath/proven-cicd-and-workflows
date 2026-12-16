@@ -174,5 +174,13 @@ eq "cicd-suite caller: renamed and moved to the suite HEAD in one PR" "$rc" 0
 git -C "$t/e2e/mix.git" show ci/track-estate-audit:.github/workflows/ci.yml 2> /dev/null | grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$NEWPIN" && ok || bad "mix: not renamed and re-pinned to HEAD"
 grep -q "track cicd-suite" "$t/e2e/mix-work/pr.log" 2> /dev/null && ok || bad "mix: the normal title was not used"
 
+OLDPIN_UP=$(tr 'a-f' 'A-F' <<<"$OLDPIN")
+mkrepo up "jobs:
+  a:
+    uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$OLDPIN_UP"
+runfull up; rc=$?
+eq "an UPPERCASE-hex pin is renamed and advanced to the suite HEAD (never left below the floor)" "$rc" 0
+git -C "$t/e2e/up.git" show ci/track-estate-audit:.github/workflows/ci.yml 2> /dev/null | grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$NEWPIN" && ok || bad "uppercase pin not advanced: $(tail -3 "$t/e2e/up-work/out.log")"
+
 echo "rollout-renamed-refs: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
