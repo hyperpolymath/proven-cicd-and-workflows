@@ -3,17 +3,19 @@
 
 == Unreleased
 
-=== Fixed: a queued commit could relax its own secret scan
+=== Fixed: the scorecard PR job skipped on a merge-queue commit
 
-* `actions/secret-scan-check/check.sh` took the scanner's rules (the ignore file and the configuration it extends) from
-  the trusted base only for `pull_request`. On `merge_group` it used the queued commit's own, so a queued commit could
-  allowlist its own planted secret. It now treats a queue commit like a pull request, with the base from
-  `github.event.merge_group.base_sha` (`MG_BASE`) and the head from `merge_group.head_sha` (`MG_HEAD`, passed by
-  `secret-scanner-reusable.yml`). Fail closed (exit 2): an empty, malformed or missing base; a base that is not an
-  ancestor of the queue commit; an event head that is not the checked-out commit.
-* Not in effect for any caller until `secret-scanner.yml`'s pin moves to a commit containing this on `main`: the pin
-  must be a commit already published on suite main (`scripts/verify-published-scanner-pin.sh`), so the bump is a
-  second pull request after this one merges.
+* `scorecard-reusable.yml`: the `pull-request` job (context `scorecard / Run Scorecard PR`) was guarded
+  `if: github.event_name == 'pull_request'`, so on a `merge_group` event it was SKIPPED, which GitHub counts as
+  passing, without scanning. It now also runs on `merge_group`, scanning the queue commit with the same fail-closed steps
+  (the checkout is verified to be the merge group's head commit); the publishing `scorecard` job no longer runs on a
+  queue ref; the queue run keeps the evidence artefact but does not upload to code scanning.
+* `tests/scorecard-queue.sh`: evaluates both jobs' `if:` for a `merge_group` event, asserts the scan step is unconditional,
+  that a run with no SARIF report fails, and fails on eight planted regressions.
+* Not verified here: that the pinned `ossf/scorecard-action` accepts a `merge_group` event. If it refuses one, the queue
+  run FAILS (never skips or passes unscanned) and the follow-up is a local-mode CLI scan on the queue commit.
+* `templates/scorecard-caller.yml` has no `merge_group` yet, so a consumer gets none of this until that template changes
+  (listed in `KNOWN_GAPS` of the template guard, see the templates change).
 
 === Changed: CI gate times each run from its own start (owner ruling 2026-12-16)
 

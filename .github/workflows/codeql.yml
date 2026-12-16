@@ -8,6 +8,8 @@
 # Both languages need no build: actions is YAML, and rust uses build-mode none.
 name: CodeQL
 on:
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   pull_request:

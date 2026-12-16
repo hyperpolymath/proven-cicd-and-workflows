@@ -38,6 +38,7 @@ ci-gate-base-evidence
 coverage-projects
 pr-readiness
 estate-script-source
+scorecard-queue
 renamed-repo-refs
 rollout-renamed-refs
 queue-ready-templates
