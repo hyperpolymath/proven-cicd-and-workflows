@@ -2,6 +2,8 @@
 # Stage two after PR70: real tool, narrowly scoped fixture, published gate source.
 name: Creusot live canary
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - '.github/workflows/creusot-live-canary.yml'
