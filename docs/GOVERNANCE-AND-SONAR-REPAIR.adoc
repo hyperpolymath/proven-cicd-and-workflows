@@ -82,7 +82,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 7
     steps:
-      - uses: hyperpolymath/cicd-suite/actions/sonarcloud-result-check@REPLACE_WITH_PUBLISHED_TESTED_40_HEX_SHA
+      - uses: hyperpolymath/proven-cicd-and-workflows/actions/sonarcloud-result-check@REPLACE_WITH_PUBLISHED_TESTED_40_HEX_SHA
         with:
           sha: ${{ github.event.pull_request.head.sha || github.sha }}
 ----
