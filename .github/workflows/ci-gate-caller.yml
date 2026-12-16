@@ -7,6 +7,8 @@ name: CI gate
 
 on:
   pull_request:
+  merge_group:
+    types: [checks_requested]
   # Only the workflows that produce the profile's required jobs start the gate (docs/CI-GATE.adoc, "Fewer events").
   # tests/ci-gate.sh checks this list equals the names of the profile's workflows.
   workflow_run: # zizmor: ignore[dangerous-triggers] the gate never checks out or runs pull request code

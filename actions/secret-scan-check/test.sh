@@ -58,6 +58,8 @@ SCAN_MODE=full expect 0 'clean full history and tree'
 grep -q '^rust_status=0$' "$tmp/receipt"
 grep -q '^shell_status=0$' "$tmp/receipt"
 grep -q "^subject_sha=$(git -C "$SUBJECT" rev-parse HEAD)$" "$tmp/receipt"
+GITHUB_EVENT_NAME=merge_group SCAN_MODE=full expect 0 'queue event: a clean queue commit passes the full scan'
+grep -q "^subject_sha=$(git -C "$SUBJECT" rev-parse HEAD)$" "$tmp/receipt"
 SCAN_MODE=pr-range expect 0 'empty introduced range still scans the tree'
 # Build three PR commits. Final tree and BASE..HEAD file diff are clean.
 printf '%s_%s\n' ghp Q7mN2aR9vB4cD6eF8gH1jK3pL5sT0uV2wX4z >"$SUBJECT/key.txt"
@@ -66,6 +68,8 @@ rm "$SUBJECT/key.txt"
 commit
 SCAN_MODE=pr-range expect 1 'intermediate committed-then-deleted credential'
 SCAN_MODE=full expect 1 'deleted credential remains in full history'
+# merge_group: a queue run is not a pull_request, so PR_BASE/PR_HEAD are empty. A full scan still sees the queue commit and its history.
+GITHUB_EVENT_NAME=merge_group SCAN_MODE=full expect 1 'queue event: a credential in history is found by the full scan (a queue run scans for real)'
 fixture documentation
 printf '%s_%s\n' ghp Q7mN2aR9vB4cD6eF8gH1jK3pL5sT0uV2wX4z >"$SUBJECT/guide.adoc"
 commit
@@ -126,6 +130,9 @@ grep -q 'supplement=shell exit=1' "$tmp/output"
 grep -q '^shell_status=1$' "$tmp/receipt"
 fixture wrongbase
 BASE_SHA=0000000000000000000000000000000000000000 SCAN_MODE=pr-range expect 2 'missing base refuses a verdict'
+# ... and an EMPTY base (what github.event.pull_request.base.sha is on merge_group) must refuse a range scan, never scan nothing and pass.
+GITHUB_EVENT_NAME=merge_group BASE_SHA= PR_BASE= SCAN_MODE=pr-range expect 2 'queue event with an EMPTY base refuses a range verdict (never scans nothing)'
+GITHUB_EVENT_NAME=merge_group BASE_SHA=not-a-sha SCAN_MODE=pr-range expect 2 'queue event with a malformed base refuses a range verdict'
 echo mismatch >"$SUBJECT/.gitleaks-estate.toml"
 SCAN_MODE=full expect 2 'conflicting baseline refuses a verdict'
 rm "$SUBJECT/.gitleaks-estate.toml"
