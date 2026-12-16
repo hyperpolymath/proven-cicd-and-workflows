@@ -117,17 +117,22 @@ jobs:
 
           # Every caller of a cicd-suite reusable, with the SHA it pins.
           mapfile -t callers < <(grep -lE 'uses:[[:space:]]*["'"'"']?hyperpolymath/(cicd-suite|proven-cicd-and-workflows)/\.github/workflows/[A-Za-z0-9_.-]+\.yml@[0-9a-f]{40}' .github/workflows/*.yml 2>/dev/null || true)
-          if [ "${#callers[@]}" -eq 0 ]; then
+          # A repository with no cicd-suite caller can still have renamed references (a standards-only consumer): then the
+          # PR is rename-only and no suite HEAD is needed.
+          if [ "${#callers[@]}" -eq 0 ] && [ "$renamed_changed" -eq 0 ]; then
             echo "::error::no workflow here calls a cicd-suite reusable at a full SHA."
             exit 1
           fi
-          head=$(git ls-remote https://github.com/hyperpolymath/proven-cicd-and-workflows.git HEAD | cut -f1)
-          # A lookup that succeeds but returns no HEAD leaves $head empty, and
-          # the sed below would then strip every pin. Refuse anything that is
-          # not a full SHA.
-          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "::error::could not resolve cicd-suite HEAD (got '${head}'); no pin was touched."
-            exit 1
+          head=''
+          if [ "${#callers[@]}" -gt 0 ]; then
+            head=$(git ls-remote https://github.com/hyperpolymath/proven-cicd-and-workflows.git HEAD | cut -f1)
+            # A lookup that succeeds but returns no HEAD leaves $head empty, and
+            # the sed below would then strip every pin. Refuse anything that is
+            # not a full SHA.
+            if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+              echo "::error::could not resolve cicd-suite HEAD (got '${head}'); no pin was touched."
+              exit 1
+            fi
           fi
           changed=$renamed_changed
           for caller in "${callers[@]}"; do
@@ -168,18 +173,26 @@ jobs:
             fi
           fi
 
+          if [ -n "$head" ]; then
+            title="ci(cicd-suite): track cicd-suite ${head:0:7}"
+          else
+            title="ci: repoint renamed repositories in uses:"
+          fi
           git switch --quiet -c "$BRANCH"
           git -c user.name='github-actions[bot]' -c user.email="$BOT_EMAIL" \
-              commit --quiet -am "ci(cicd-suite): track cicd-suite ${head:0:7}"
+              commit --quiet -am "$title"
           if ! git push --quiet --force origin "$BRANCH"; then
             echo "::error::Push refused: writing under .github/workflows/ needs the AUTOMATION_TOKEN secret described above."
             exit 1
           fi
           body="Moves every cicd-suite reusable this repository calls to cicd-suite \`${head:0:7}\`: https://github.com/hyperpolymath/proven-cicd-and-workflows/commit/$head. This PR's own gate runs are the check. Opened by \`track-estate-audit.yml\`.${rename_note:+ $rename_note}"
+          if [ -z "$head" ]; then
+            body="Repoints renamed repositories named in \`uses:\` (the old coordinate is rejected at creation).${rename_note:+ $rename_note} Opened by \`track-estate-audit.yml\`."
+          fi
           if [ -n "$(gh pr list --head "$BRANCH" --state open --json number --jq '.[].number')" ]; then
-            gh pr edit "$BRANCH" --title "ci(cicd-suite): track cicd-suite ${head:0:7}" --body "$body"
+            gh pr edit "$BRANCH" --title "$title" --body "$body"
           else
             gh pr create --base "$base" --head "$BRANCH" \
-              --title "ci(cicd-suite): track cicd-suite ${head:0:7}" --body "$body"
+              --title "$title" --body "$body"
           fi
           exit "$stuck"

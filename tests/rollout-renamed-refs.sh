@@ -122,5 +122,57 @@ if command -v yq >/dev/null && yq --version 2>&1 | grep -q mikefarah; then
   yq '.' "$tpl" >/dev/null && ok || bad "tracker not valid yaml"
 fi
 
+# --- the whole tracker script against shimmed gh/git: a standards-only consumer still gets its PR (no cicd-suite caller needed)
+runfull() { # <dir name> -> runs the tracker's run: script in a fresh clone of $t/e2e/<name>.git; PR calls are logged
+  local n=$1 w="$t/e2e/$1-work"; rm -rf "$w"; mkdir -p "$w/bin"
+  cat > "$w/bin/gh" <<SH
+#!/bin/bash
+case "\$1 \$2" in
+  "auth setup-git") exit 0 ;;
+  "repo view") echo main ;;
+  "repo clone") git clone -q "$t/e2e/$n.git" repo ;;
+  "pr list") exit 0 ;;
+  "pr create"|"pr edit") echo "\$*" >> "$w/pr.log" ;;
+  *) echo "unexpected gh \$*" >&2; exit 1 ;;
+esac
+SH
+  cat > "$w/bin/git" <<SH
+#!/bin/bash
+if [ "\$1" = ls-remote ] && [[ "\$2" == https://* ]]; then printf '%s\tHEAD\n' "$NEWPIN"; exit 0; fi
+exec $(command -v git) "\$@"
+SH
+  chmod +x "$w/bin/gh" "$w/bin/git"
+  ( cd "$w" && PATH="$w/bin:$PATH" GITHUB_REPOSITORY=acme/consumer WRITE_TOKEN=x BRANCH=ci/track-estate-audit BOT_EMAIL=bot@example.com GH_TOKEN=x \
+      bash -c "$(yq -r '.jobs.bump.steps[] | select(.name | test("Move every")) | .run' "$tpl")" ) > "$w/out.log" 2>&1
+  return $?
+}
+mkrepo() { # <name> <workflow body>
+  local n=$1 s="$t/e2e/$1-seed"; rm -rf "$s" "$t/e2e/$n.git"; mkdir -p "$s/.github/workflows" "$t/e2e"
+  printf '%s\n' "$2" > "$s/.github/workflows/ci.yml"
+  git init -q -b main "$s"; git -C "$s" -c user.name=t -c user.email=t@t -c commit.gpgsign=false add -A
+  git -C "$s" -c user.name=t -c user.email=t@t -c commit.gpgsign=false commit -q -m seed
+  git clone -q --bare "$s" "$t/e2e/$n.git"
+}
+mkrepo std "jobs:
+  a:
+    uses: hyperpolymath/standards/.github/workflows/y.yml@$sha"
+runfull std; rc=$?
+eq "standards-only consumer: tracker exits 0 (rename-only PR, no cicd-suite caller required)" "$rc" 0
+grep -q "ci: repoint renamed repositories" "$t/e2e/std-work/pr.log" 2> /dev/null && ok || bad "no rename-only PR was opened: $(tail -3 "$t/e2e/std-work/out.log")"
+git -C "$t/e2e/std.git" show ci/track-estate-audit:.github/workflows/ci.yml 2> /dev/null | grep -q "uses: metadatastician/standards/.github/workflows/y.yml@$sha" && ok || bad "the pushed branch does not hold the repointed caller"
+mkrepo none "jobs:
+  a:
+    uses: actions/checkout@$sha"
+runfull none; rc=$?
+eq "a consumer with nothing to do and no suite caller still fails loudly (exit 1)" "$rc" 1
+[ ! -f "$t/e2e/none-work/pr.log" ] && ok || bad "a PR was opened for nothing"
+mkrepo mix "jobs:
+  a:
+    uses: hyperpolymath/cicd-suite/.github/workflows/x.yml@$OLDPIN"
+runfull mix; rc=$?
+eq "cicd-suite caller: renamed and moved to the suite HEAD in one PR" "$rc" 0
+git -C "$t/e2e/mix.git" show ci/track-estate-audit:.github/workflows/ci.yml 2> /dev/null | grep -q "uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/x.yml@$NEWPIN" && ok || bad "mix: not renamed and re-pinned to HEAD"
+grep -q "track cicd-suite" "$t/e2e/mix-work/pr.log" 2> /dev/null && ok || bad "mix: the normal title was not used"
+
 echo "rollout-renamed-refs: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
