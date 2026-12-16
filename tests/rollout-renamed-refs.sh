@@ -100,6 +100,7 @@ jobs:
     uses: hyperpolymath/standards/.github/workflows/y.yml@$sha
 Y
 printf 'runs:\n  using: composite\n  steps:\n    - uses: hyperpolymath/cicd-suite/actions/k@%s\n' "$sha" > "$fx/.github/actions/z/action.yml"
+mkdir -p "$fx/.github/workflows"; printf 'jobs:\n  y:\n    uses: hyperpolymath/cicd-suite/.github/workflows/q.yml@%s\n' "$sha" > "$fx/.github/workflows/b.yaml"
 runblk(){ (cd "$fx" && set +e; eval "$blk"; echo "changed=$renamed_changed stuck=$stuck") 2>&1; }
 r=$(runblk)
 grep -q "changed=1 stuck=1" <<<"$r" && ok || bad "tracker block result: $r"
@@ -111,6 +112,8 @@ grep -q "uses: \"hyperpolymath/proven-cicd-and-workflows/.github/workflows/q.yml
 grep -q "cicd-suite-extras" "$fx/.github/workflows/a.yml" && ok || bad "tracker touched cicd-suite-extras"
 grep -q "hyperpolymath/cicd-suite/actions/k@$sha" "$fx/.github/actions/z/action.yml" && ok || bad "tracker renamed a non-workflow line whose pin it cannot move"
 grep -q "::error file=.github/actions/z/action.yml,line=4::" <<<"$r" && ok || bad "unrenamed composite ref not annotated"
+grep -q "uses: hyperpolymath/cicd-suite/.github/workflows/q.yml@$sha" "$fx/.github/workflows/b.yaml" && ok || bad "tracker renamed a *.yaml caller its pin loop would not move"
+grep -q "::error file=.github/workflows/b.yaml,line=3::" <<<"$r" && ok || bad "the *.yaml caller was not flagged as stuck: $r"
 sum1=$(find "$fx" -type f | sort | xargs cat | sha256sum)
 r2=$(runblk); grep -q "changed=0 stuck=1" <<<"$r2" && ok || bad "tracker not idempotent: $r2"
 eq "second run changes nothing" "$(find "$fx" -type f | sort | xargs cat | sha256sum)" "$sum1"

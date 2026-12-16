@@ -81,11 +81,14 @@ jobs:
           hyperpolymath/standards|metadatastician/standards|true|the live Actions allowed-actions list of the CALLER has been widened from the canonical estate allowlist (standards config/settings/actions-allowlist.json, pattern metadatastician/standards/.github/workflows/*@*): run standards scripts/widen-actions-allowlist.sh <repo> --apply'
           renamed_changed=0 stuck=0 rename_note=''
           mapfile -t rfiles < <(find .github -type f \( -name '*.yml' -o -name '*.yaml' \) 2>/dev/null | sort)
+          # only *.yml callers are renamed: the pin loop below moves only *.yml, and a renamed caller left at an old pin would fail
+          # closed. A *.yaml caller is left as it is and reported by the second loop (stuck).
+          mapfile -t ymlfiles < <(printf '%s\n' ${rfiles[@]+"${rfiles[@]}"} | grep -E '\.yml$' || true)
           while IFS='|' read -r old new admitted pre; do
             [ -n "$old" ] || continue
             esc=$(printf '%s' "$old" | sed -E 's/[][\.*^$(){}?+|/]/\\&/g')
             re='^([[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*["'"'"']?)('"$esc"')(/|@|["'"'"'[:space:]]|$)'
-            for f in ${rfiles[@]+"${rfiles[@]}"}; do
+            for f in ${ymlfiles[@]+"${ymlfiles[@]}"}; do
               grep -iE "$re" "$f" | grep -q '/\.github/workflows/' || continue
               if [ "$admitted" = true ]; then
                 sed -i -E "/\/\.github\/workflows\//s#$(printf '%s' "$re" | sed 's/#/\\#/g')#\\1$(printf '%s' "$new" | sed 's/[&#\\]/\\&/g')\\4#I" "$f"

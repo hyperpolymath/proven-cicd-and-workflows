@@ -23,8 +23,8 @@ name their detect job fails closed ("NO CHECK WAS PERFORMED"); 1fd5e63 accepts i
 fails to build inside a caller with a root `[workspace]`; ccc2914 (#143) fixes that. The map therefore carries
 `min_pin: ccc2914...` for the cicd-suite entry, and `rewrite --suite-clone DIR` re-pins any full-SHA caller that is not a
 descendant of it to the floor (newer pins are kept byte for byte). A pin the clone cannot judge is not rewritten
-(`NEEDS-PIN-CHECK`, fail closed); `@main`/placeholders have no pin and are only renamed. The tracker renames workflow
-callers only, because its pin loop then moves them to HEAD (newer than the floor); other lines are flagged.
+(`NEEDS-PIN-CHECK`, fail closed): the clone must be a FULL clone (not shallow) holding both the pin and the floor, and an ancestry error is not read as "older"; `@main`/placeholders have no pin and are only renamed. The tracker renames workflow
+`*.yml` callers only, because its pin loop (also `*.yml` only) then moves them to HEAD (newer than the floor); other lines are flagged.
 
 == Tools
 

@@ -208,6 +208,20 @@ out=$(bash "$tool" rewrite --map "$work/order.json" --suite-clone "$suite" "$wor
 grep -q "uses: acme/b/.github/workflows/x.yml@$OLDPIN" "$work/ord/.github/workflows/o.yml" && ok "an entry without min_pin keeps its pin" || no "entry 0 was re-pinned or not renamed"
 grep -q "uses: acme/d/.github/workflows/x.yml@$FLOOR" "$work/ord/.github/workflows/o.yml" && ok "the second entry's min_pin applies to the second entry" || no "second entry's min_pin misapplied"
 grep -q "PRECONDITION acme/c -> acme/d: p must hold" <<<"$out" && ok "and so does its precondition" || no "precondition misaligned: $out"
+# a SHALLOW suite clone cannot prove ancestry (a cut history reads as "not an ancestor"): never re-pin or rename from it
+git clone -q --depth 2 "file://$suite" "$work/shallow" 2> /dev/null
+mkdir -p "$work/shal/.github/workflows"
+printf 'jobs:\n  n:\n    uses: %s/.github/workflows/x.yml@%s\n' "$OLD" "$NEWPIN" > "$work/shal/.github/workflows/s.yml"
+snap=$(cat "$work/shal/.github/workflows/s.yml")
+out=$(bash "$tool" rewrite --map "$work/pinmap.json" --suite-clone "$work/shallow" "$work/shal"); rc=$?
+chk "a shallow clone: exit 1 (fail closed)" "$rc" 1
+[[ $(cat "$work/shal/.github/workflows/s.yml") == "$snap" ]] && ok "a shallow clone never downgrades or renames a newer pin" || no "a newer pin was changed from a shallow clone"
+grep -q "NEEDS-PIN-CHECK.*FULL" <<<"$out" && ok "and says a FULL clone is needed" || no "no NEEDS-PIN-CHECK for a shallow clone: $out"
+# a full clone that lacks the FLOOR commit cannot judge either (map floor not in the clone)
+jq '(.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin) = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"' "$work/pinmap.json" > "$work/nofloor.json"
+cp -r "$work/shal" "$work/shal2"; out=$(bash "$tool" rewrite --map "$work/nofloor.json" --suite-clone "$suite" "$work/shal2"); rc=$?
+chk "a clone that does not hold the floor commit: exit 1" "$rc" 1
+[[ $(cat "$work/shal2/.github/workflows/s.yml") == "$snap" ]] && ok "and leaves the pin alone (the floor is unavailable, which is not proof of a downgrade)" || no "pin changed although the floor is missing"
 chk "the shipped map floors cicd-suite at ccc2914" "$(jq -r '.renames[] | select(.from == "hyperpolymath/cicd-suite") | .min_pin' "$root/config/repo-renames.json")" ccc291461f2a0eecc96112c186a6bcab8720341e
 jq '(.renames[0].min_pin) = "abc"' "$root/config/repo-renames.json" > "$work/badpin.json"
 chk "a malformed min_pin is refused (exit 2)" "$(bash "$tool" check --map "$work/badpin.json" "$work/clean" > /dev/null 2>&1; echo $?)" 2

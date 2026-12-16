@@ -126,10 +126,14 @@ if [[ $mode == rewrite ]]; then
           sha=$(sed -n "${n}p" "$f" | grep -oE -m1 "@[0-9a-fA-F]{40}([^0-9a-fA-F]|$)" | head -n1 | cut -c2-41 | tr 'A-F' 'a-f')
           pin=''
           if [[ -n $sha ]]; then
-            if [[ -z $suite_clone ]] || ! git -C "$suite_clone" cat-file -e "$sha^{commit}" 2> /dev/null; then
-              echo "NEEDS-PIN-CHECK $f:$n: pin ${sha:0:7} cannot be compared with ${minpin[$i]:0:7} (give --suite-clone a clone that holds it); not rewritten"; continue
+            # the answer is only trustworthy from a FULL clone that holds both the pin and the floor: in a shallow clone a
+            # "not an ancestor" can just mean the history was cut, and `merge-base --is-ancestor` exits 1 (no) or 128 (error)
+            if [[ -z $suite_clone ]] || [[ $(git -C "$suite_clone" rev-parse --is-shallow-repository 2> /dev/null) != false ]] \
+               || ! git -C "$suite_clone" cat-file -e "$sha^{commit}" 2> /dev/null || ! git -C "$suite_clone" cat-file -e "${minpin[$i]}^{commit}" 2> /dev/null; then
+              echo "NEEDS-PIN-CHECK $f:$n: pin ${sha:0:7} cannot be compared with ${minpin[$i]:0:7} (give --suite-clone a FULL (not shallow) clone that holds both); not rewritten"; continue
             fi
-            git -C "$suite_clone" merge-base --is-ancestor "${minpin[$i]}" "$sha" 2> /dev/null || pin=${minpin[$i]}
+            git -C "$suite_clone" merge-base --is-ancestor "${minpin[$i]}" "$sha" 2> /dev/null; anc=$?
+            case $anc in 0) ;; 1) pin=${minpin[$i]} ;; *) echo "NEEDS-PIN-CHECK $f:$n: the ancestry of ${sha:0:7} against ${minpin[$i]:0:7} could not be determined (git exit $anc); not rewritten"; continue ;; esac
           fi
           sed -i -E "${n}s#$sedre#\\1$sedto\\4#I" "$tmp"
           if [[ -n $pin ]]; then
