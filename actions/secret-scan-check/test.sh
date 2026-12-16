@@ -163,3 +163,13 @@ if [[ $GITLEAKS_BIN == "$tmp/gitleaks" ]]; then
     FAKE_ERROR=1 SCAN_MODE=full expect 2 'scanner infrastructure error is not a pass'
     FAKE_IGNORE=1 SCAN_MODE=full expect 2 'vacuous scanner mutant killed by live control'
 fi
+# The composite action must hand check.sh the queue's trusted base and head too, or a merge_group run through the published
+# action exits 2 on an empty MG_BASE even for a clean checkout (Codex review of #258).
+act="$root/actions/secret-scan-check/action.yml"
+grep -qE '^[[:space:]]+MG_BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}$' "$act" \
+    && grep -qE '^[[:space:]]+MG_HEAD: \$\{\{ github\.event\.merge_group\.head_sha \}\}$' "$act" \
+    && echo 'ok: the composite action forwards merge_group base_sha and head_sha to check.sh' \
+    || { echo 'FAIL the composite action does not forward MG_BASE/MG_HEAD from the merge_group event'; exit 1; }
+mut="$tmp/action-mut.yml"; grep -v 'MG_BASE\|MG_HEAD' "$act" > "$mut"
+! { grep -qE '^[[:space:]]+MG_BASE: \$\{\{ github\.event\.merge_group\.base_sha \}\}$' "$mut" && grep -qE 'MG_HEAD' "$mut"; } \
+    && echo 'ok: control: an action.yml without the MG_* lines fails the same check' || { echo 'FAIL control not discriminating'; exit 1; }
