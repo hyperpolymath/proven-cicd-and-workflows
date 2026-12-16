@@ -13,8 +13,8 @@ CI is silently dead.
 |===
 | from | to | admitted | note
 | `hyperpolymath/cicd-suite` | `hyperpolymath/proven-cicd-and-workflows` | yes | renamed 2026-11-09
-| `hyperpolymath/standards` | `metadatastician/standards` | *no* | the estate Actions admission policy refused this target
-  when measured (`docs/SCANNER-STARTUP-AND-PARITY.adoc`, run 41146769214), so a repoint would only trade one dead caller
+| `hyperpolymath/standards` | `metadatastician/standards` | *no* | the Actions policy of THIS repository as caller refused this target
+  when measured (the rule is per calling repository: owner hyperpolymath, or the caller's allowed patterns; another caller, e.g. plasma, may admit it) (`docs/SCANNER-STARTUP-AND-PARITY.adoc`, run 41146769214), so a repoint would only trade one dead caller
   for another. It is reported as needs-port: vendor/port the reusable under an admitted owner, as was done for
   `scorecard-reusable` and `secret-scanner-legacy`.
 |===

@@ -15,7 +15,7 @@
       "to": "metadatastician/standards",
       "renamed": "2026-10",
       "target_admitted": false,
-      "evidence": "Measured: repointing only the old name, keeping the SHA, produced an explicit admission rejection (workflows must be owned by hyperpolymath): docs/SCANNER-STARTUP-AND-PARITY.adoc, run 41146769214. The old coordinate is dead and the new one is refused, so a rename alone cannot fix a caller; the workflow must be ported under an admitted owner (as scorecard-reusable.yml and secret-scanner-legacy.yml were)."
+      "evidence": "Observed once, on this repository as the caller (run 41146769214, 2026-10-30, secret-scanner-legacy.yml, startup_failure): 'workflows must be owned by hyperpolymath or match the caller's allowed patterns'. The rule is per CALLING repository, so a caller whose allowed patterns include metadatastician/standards is admitted (plasma #130 reports Governance/Hypatia/secret-scanner running at that name, relayed, not verified here). Admission of this repository as a caller at the new name has not been re-measured since 2026-10-30; until it is, the safe default stays needs-port."
     }
   ]
 }
