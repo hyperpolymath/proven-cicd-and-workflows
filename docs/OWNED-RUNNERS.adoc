@@ -37,7 +37,7 @@ the text byte-for-byte):
 
 [source]
 ----
-${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
+${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
 ----
 
 Semantics (`&&` and `||` return their operands, as in the GitHub expression
@@ -51,7 +51,10 @@ language, so `a && b || c` is a conditional):
 | fork `pull_request` | `ubuntu-24.04` | `ubuntu-24.04` | `ubuntu-24.04`
 | fork `pull_request_target` | `ubuntu-24.04` | `ubuntu-24.04` | `ubuntu-24.04`
 | `schedule` | `ubuntu-24.04` | `ubuntu-24.04` | `estate-owned`
+| `merge_group` (queued change) | `ubuntu-24.04` | `ubuntu-24.04` | `ubuntu-24.04`
 |===
+
+*Merge queue.* A `merge_group` event carries no `pull_request` payload, so the fork test above is false for every queued change, fork-originated or not (Codex security finding on #257). The expression therefore adds `|| github.event_name == 'merge_group'` to the fork guard: every queue job runs on `ubuntu-24.04`, never on owned hardware, whatever `ESTATE_RUNNER` says. This must be in place before any repository enables a merge queue. `tests/estate-runner-routing.sh` evaluates the expression text for a queue event and has a negative control that fails if the clause is removed.
 
 *One deliberate difference from the suggested shape.* The fork test is
 `head.repo.full_name != github.repository`, not `head.repo.fork`. When a fork

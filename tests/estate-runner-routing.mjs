@@ -9,9 +9,12 @@
 //      that takes a `runs-on` input passes the exact expression through it;
 //   3. the routing decision, evaluated from the expression TEXT itself (not a
 //      hand-written copy of its logic), is right for push, same-repo PR, fork
-//      pull_request, fork pull_request_target, deleted-fork PR and schedule,
+//      pull_request, fork pull_request_target, deleted-fork PR, schedule and
+//      merge_group (a queue run has no pull_request identity, so the fork test
+//      cannot see a fork change in it: every queue job goes to ubuntu-24.04),
 //      each with ESTATE_RUNNER unset, empty and `estate-owned`;
-//   4. negative control: the expression without its fork guard fails 1-3.
+//   4. negative controls: the expression without its fork guard fails 1-3, and
+//      the expression without its merge_group clause fails the queue decision.
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
@@ -19,9 +22,14 @@ import { join } from "node:path";
 // The fork guard compares the head repository with this repository rather than
 // reading `.fork`: a PR whose fork was deleted has head.repo == null, `.fork`
 // is then null (falsy) and would route to the owned runner, whereas
-// null != 'owner/repo' is true and keeps it on ubuntu-24.04.
+// null != 'owner/repo' is true and keeps it on ubuntu-24.04. A merge_group
+// event carries no pull_request payload at all, so that test is false for every
+// queued change, fork-originated or not; the `|| github.event_name ==
+// 'merge_group'` clause therefore sends every queue job to ubuntu-24.04 (Codex
+// security finding on #257: a fork change admitted to the queue must not run on
+// owned hardware).
 const EXPR =
-  "${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}";
+  "${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}";
 
 const ROOT = join(import.meta.dir, "..");
 const WF = join(ROOT, ".github/workflows");
@@ -87,6 +95,8 @@ const CASES = [
   ["fork pull_request_target", "pull_request_target", pr({ full_name: "someone/fork", fork: true }), true],
   ["deleted-fork pull_request (head.repo null)", "pull_request", pr(null), true],
   ["schedule", "schedule", {}, false],
+  ["merge_group (queued change; no pull_request payload)", "merge_group", { merge_group: { head_sha: "0".repeat(40), base_sha: "1".repeat(40) } }, true],
+  ["merge_group with an empty event", "merge_group", {}, true],
 ];
 const VARS = [["unset", {}], ["empty", { ESTATE_RUNNER: "" }], ["estate-owned", { ESTATE_RUNNER: "estate-owned" }]];
 
@@ -163,11 +173,10 @@ checkAll(EXPR, failures);
 console.log(`routing: ${pass}/${total} checks passed`);
 for (const m of failures) console.log(`  FAIL ${m}`);
 
-// 4. negative control: drop the fork guard; the suite must notice.
-const MUTANT = EXPR.replace(
-  "((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || ",
-  "",
-);
+// 4. negative controls.
+// 4a. drop the fork guard; the suite must notice.
+const GUARD = "(((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || ";
+const MUTANT = EXPR.replace(GUARD, "");
 if (MUTANT === EXPR) { console.log("  FAIL negative control: mutation did not apply"); process.exit(1); }
 const mut = [];
 const before = { pass, total };
@@ -178,6 +187,18 @@ console.log(`negative control (no fork guard): ${mut.length} failures; fork deci
 const controlOk = forkCaught && driftCaught;
 console.log(`negative control: ${controlOk ? "PASS" : "FAIL"}`);
 
-const bad = failures.length > 0 || !controlOk;
-console.log(`TOTAL: ${bad ? "FAIL" : "PASS"} (${before.pass}/${before.total} routing checks, negative control ${controlOk ? "1/1" : "0/1"})`);
+// 4b. revert only the merge_group clause (the guard line as it was before the queue fix): a queued change would
+// reach the owned runner, so the merge_group decision must fail.
+const MUTANT_MG = EXPR.replace(" || github.event_name == 'merge_group'", "");
+if (MUTANT_MG === EXPR || /merge_group/.test(MUTANT_MG)) { console.log("  FAIL negative control (merge_group): mutation did not apply"); process.exit(1); }
+const mutMg = [];
+checkAll(MUTANT_MG, mutMg);
+const mgCaught = mutMg.some((m) => /decision merge_group .*ESTATE_RUNNER estate-owned: want ubuntu-24.04, got estate-owned/.test(m));
+const mgNoFalsePositive = !mutMg.some((m) => /decision (push|same-repo|schedule)/.test(m));
+console.log(`negative control (no merge_group clause): ${mutMg.length} failures; queue decision caught=${mgCaught}, other decisions unaffected=${mgNoFalsePositive}`);
+const controlMgOk = mgCaught && mgNoFalsePositive;
+console.log(`negative control (merge_group): ${controlMgOk ? "PASS" : "FAIL"}`);
+
+const bad = failures.length > 0 || !controlOk || !controlMgOk;
+console.log(`TOTAL: ${bad ? "FAIL" : "PASS"} (${before.pass}/${before.total} routing checks, negative controls ${(controlOk ? 1 : 0) + (controlMgOk ? 1 : 0)}/2)`);
 process.exit(bad ? 1 : 0);
