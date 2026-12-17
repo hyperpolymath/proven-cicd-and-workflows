@@ -3,9 +3,9 @@
 
 == Unreleased
 
-=== Security: queued changes never run on owned runners (2026-12-17)
+=== Fixed: the dead idrisiser canary subject is removed (2026-12-17)
 
-* The owned-runner routing expression (`vars.ESTATE_RUNNER`) now sends every `merge_group` job to GitHub-hosted `ubuntu-24.04`. A queue event has no `pull_request` payload, so the fork guard could not see a fork change admitted to the queue and would have routed it to the owned runner (Codex security finding on #257, owner ruling: hosted runners for the queue). Applied to all 32 occurrences in 21 workflows; `docs/OWNED-RUNNERS.adoc`, `tests/estate-runner-routing.mjs` (queue decision cases and a negative control that fails if the clause is reverted). *Must land before any repository enables a merge queue.* The caller templates carry no `ESTATE_RUNNER` routing, so no consumer template changes.
+* `config/gitleaks/consumer-canaries.json` drops `hyperpolymath/idrisiser`: its repository is not found, so `Audit hyperpolymath/idrisiser` failed at checkout on any change to the canary workflow or manifest. No other repository is substituted; the owner chooses replacements. The manifest validator accepts 1 to 5 subjects, so two remain valid.
 
 === Fixed: the scorecard PR job skipped on a merge-queue commit
 
