@@ -3,6 +3,10 @@
 
 == Unreleased
 
+=== Changed: the suite's own secret-scanner caller pins the queue-safe scanner (2026-12-17)
+
+* `.github/workflows/secret-scanner.yml` moves its pin from 1fd5e63 to 3575398 (the #258 squash commit on suite main): a merge-queue commit now takes its scanner rules from the trusted base (`merge_group.base_sha`), and the composite action forwards the same variables. The pin was checked with `scripts/verify-published-scanner-pin.sh` (published on main). Gate file: needs the owner's `gate-change-approved` label.
+
 === Fixed: the scorecard PR job skipped on a merge-queue commit
 
 * `scorecard-reusable.yml`: the `pull-request` job (context `scorecard / Run Scorecard PR`) was guarded
