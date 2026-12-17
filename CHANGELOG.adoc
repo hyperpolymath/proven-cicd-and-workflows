@@ -3,9 +3,9 @@
 
 == Unreleased
 
-=== Changed: the scorecard caller template runs on the merge queue (2026-12-17)
+=== Fixed: the dead idrisiser canary subject is removed (2026-12-17)
 
-* `templates/scorecard-caller.yml` gains `merge_group: types: [checks_requested]` and leaves the KNOWN_GAPS list of `tests/queue-ready-templates.sh` (now only the stamped, non-blocking `proven-coverage-collect`). *Known limit, stated in the template:* the pinned `ossf/scorecard-action` refuses events that are neither a pull request nor a default-branch ref ("Only the default branch ... is supported"), so a queue run fails closed until the reusable gains a CLI-mode scan for queue events. Consumers that use a merge queue should keep `scorecard / Run Scorecard PR` non-required until then.
+* `config/gitleaks/consumer-canaries.json` drops `hyperpolymath/idrisiser`: its repository is not found, so `Audit hyperpolymath/idrisiser` failed at checkout on any change to the canary workflow or manifest. No other repository is substituted; the owner chooses replacements. The manifest validator accepts 1 to 5 subjects, so two remain valid.
 
 === Fixed: the scorecard PR job skipped on a merge-queue commit
 
