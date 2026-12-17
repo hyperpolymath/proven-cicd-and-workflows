@@ -19,7 +19,6 @@ yq --version 2>&1 | grep -q mikefarah || { echo "queue-ready-templates: mikefara
 source "$root/tests/lib/gh-if.sh"
 
 declare -A KNOWN_GAPS=(
-  [scorecard-caller.yml]='scorecard-reusable.yml:220 skips its pull-request job on merge_group; fix first'
   [proven-coverage-collect.yml]='stamped, non-blocking coverage collector; not a required check'
 )
 
@@ -55,11 +54,11 @@ check_dir() {
 mkdir -p "$work/real" && cp "$root"/templates/*.yml "$work/real/"
 out=$(check_dir "$work/real")
 [[ -z $out ]] && ok "every PR-triggered caller template either carries a clean merge_group or is a justified known gap" || no "templates: $(tr '\n' ';' <<<"$out")"
-for n in estate-audit-caller.yml secret-scanner-caller.yml proven-caller.yml ci-gate-caller.yml proven-lock-gate.yml; do
+for n in estate-audit-caller.yml secret-scanner-caller.yml scorecard-caller.yml proven-caller.yml ci-gate-caller.yml proven-lock-gate.yml; do
   jq -e '(.on // .["true"]) | has("merge_group")' <(yq -o=json '.' "$root/templates/$n") > /dev/null 2>&1 \
     && ok "$n carries merge_group" || no "$n does not carry merge_group"
 done
-for n in estate-audit-caller.yml secret-scanner-caller.yml; do
+for n in estate-audit-caller.yml secret-scanner-caller.yml scorecard-caller.yml; do
   [[ -z ${KNOWN_GAPS[$n]:-} ]] && ok "$n is not a known gap (it is queue-ready)" || no "$n is on the KNOWN_GAPS list"
 done
 # --- callees: the reusable workflows (and the scripts they run) behind the language/Rust gate callers must do their FULL check
@@ -103,6 +102,10 @@ echo "known gaps (${#KNOWN_GAPS[@]}), each a template that produces a PR check b
 for n in "${!KNOWN_GAPS[@]}"; do printf '  %s: %s\n' "$n" "${KNOWN_GAPS[$n]}"; done | sort
 for n in "${!KNOWN_GAPS[@]}"; do [[ -f $root/templates/$n ]] || no "KNOWN_GAPS names a template that does not exist: $n"; done
 
+# the scorecard caller runs on the queue but the pinned ossf/scorecard-action refuses queue events: the template must say so
+grep -q 'FAILS CLOSED' "$root/templates/scorecard-caller.yml" && grep -q 'Only the default branch' "$root/templates/scorecard-caller.yml" \
+  && ok "scorecard-caller documents that a queue run fails closed until the reusable has a CLI-mode scan" || no "scorecard-caller does not document the queue limitation"
+
 # --- controls: the checker fails on each thing it exists for ---
 ctl() { # <label> <template to mutate> <jq filter>  -> the mutated copy must produce a problem
   local m="$work/m"; rm -rf "$m"; mkdir -p "$m"; cp "$root"/templates/*.yml "$m/"
@@ -123,7 +126,7 @@ printf 'name: New gate\non:\n  pull_request:\n  merge_group:\n    types: [checks
 [[ -z $(check_dir "$m") ]] && ok "control: a new template WITH merge_group passes (the checker is not just always red)" || no "control: a new queue-ready template was flagged"
 # ratchet: a listed gap that gains merge_group must be removed from the list
 m="$work/ratchet"; rm -rf "$m"; mkdir -p "$m"; cp "$root"/templates/*.yml "$m/"
-yq -o=json '.' "$root/templates/scorecard-caller.yml" | jq '.on.merge_group = {types: ["checks_requested"]}' | yq -P '.' - > "$m/scorecard-caller.yml"
+yq -o=json '.' "$root/templates/proven-coverage-collect.yml" | jq '.on.merge_group = {types: ["checks_requested"]}' | yq -P '.' - > "$m/proven-coverage-collect.yml"
 [[ -n $(check_dir "$m") ]] && ok "control: a known gap that gains merge_group must leave the list (the list can only shrink)" || no "control: the ratchet did not fire"
 # a template that does not trigger on pull_request is not subject to the rule
 m="$work/nopr"; rm -rf "$m"; mkdir -p "$m"; printf 'name: x\non:\n  schedule:\n    - cron: "1 2 * * *"\njobs:\n  g:\n    uses: o/r/.github/workflows/x.yml@__CICD_SUITE_SHA__\n' > "$m/sched-caller.yml"

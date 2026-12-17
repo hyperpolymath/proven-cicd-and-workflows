@@ -3,6 +3,10 @@
 
 == Unreleased
 
+=== Changed: the scorecard caller template runs on the merge queue (2026-12-17)
+
+* `templates/scorecard-caller.yml` gains `merge_group: types: [checks_requested]` and leaves the KNOWN_GAPS list of `tests/queue-ready-templates.sh` (now only the stamped, non-blocking `proven-coverage-collect`). *Known limit, stated in the template:* the pinned `ossf/scorecard-action` refuses events that are neither a pull request nor a default-branch ref ("Only the default branch ... is supported"), so a queue run fails closed until the reusable gains a CLI-mode scan for queue events. Consumers that use a merge queue should keep `scorecard / Run Scorecard PR` non-required until then.
+
 === Fixed: the scorecard PR job skipped on a merge-queue commit
 
 * `scorecard-reusable.yml`: the `pull-request` job (context `scorecard / Run Scorecard PR`) was guarded
