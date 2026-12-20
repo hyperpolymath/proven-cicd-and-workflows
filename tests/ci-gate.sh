@@ -1899,7 +1899,7 @@ grep -q 'git -C "$src" fetch -q --depth 1 --no-tags "https://github.com/$WF_REPO
   && ok "ci-gate.yml reads the suite with one shallow git fetch of the pinned commit and checks FETCH_HEAD" || bad "ci-gate.yml does not git-fetch the pinned suite commit with a FETCH_HEAD check"
 ! grep -qE '^[[:space:]]*gh api -X POST' <(sed -n '/- name: Evaluate the commit/,/- name: Publish a failure/p' "$WORKFLOW") && ok "the evaluate step publishes only through the script" || bad "the evaluate step posts a status itself"
 grep -qE '^  gate:' "$WORKFLOW" && ok "job id is gate" || bad "job id is not gate"
-grep -qE 'default: *"?CI/gate"?' "$WORKFLOW" && ok "context input defaults to CI/gate" || bad "context default is not CI/gate"
+grep -qE 'default: *"CI / gate"' "$WORKFLOW" && ok "context input defaults to CI / gate" || bad "context default is not CI / gate"
 grep -qE 'default: *180' "$WORKFLOW" && ok "timeout_minutes defaults to 180" || bad "timeout_minutes default is not 180"
 WAIT_GUARD=$(sed -n '/# Reserve ten minutes/,/      - name: /{ /      - name: /d; s/^          //; p; }' "$WORKFLOW")
 for spec in 0:0 30:0 50:0 51:1 60:1 999999999999999999999999:1; do
@@ -1940,7 +1940,7 @@ tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_
 tpl_code "$FX/bad-template.yml" | grep -qxF "$GATE_IF" && bad "control: the planted bad template passes the exact if:" || ok "control: the exact if: check rejects the planted bad template"
 tpl_code "$TEMPLATE" | grep -qxF '      checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"
 tpl_code "$TEMPLATE" | grep -qE '^  gate:' && ok "template job id is gate" || bad "template job id is not gate"
-tpl_code "$TEMPLATE" | grep -qE 'context: *"CI/gate"' && ok "template publishes CI/gate" || bad "template does not publish CI/gate"
+tpl_code "$TEMPLATE" | grep -qE 'context: *"CI / gate"' && ok "template publishes CI / gate" || bad "template does not publish CI / gate"
 
 echo "== the suite gates itself (dogfood) =="
 SELF="$ROOT/.github/workflows/ci-gate-caller.yml"
