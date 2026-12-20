@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 #
-# ci-gate.yml — the interim `CI/gate`, as a reusable workflow. See docs/CI-GATE.adoc.
+# ci-gate.yml — the interim `CI / gate`, as a reusable workflow. See docs/CI-GATE.adoc.
 #
-# It publishes ONE commit status (context = `inputs.context`, default `CI/gate`) on the head
+# It publishes ONE commit status (context = `inputs.context`, default `CI / gate`) on the head
 # commit of the workflow run that triggered it. The verdict is a pure script
 # (scripts/ci-gate-verdict.sh) over the required-check list for the calling repository
 # (profiles/ci-gate/<owner>/<repo>.json) and the Actions jobs (latest attempt) of that commit's workflow runs.
@@ -68,7 +68,7 @@ on:
         description: The commit-status context to publish (the one swappable name)
         type: string
         required: false
-        default: CI/gate
+        default: "CI / gate"
       timeout_minutes:
         description: How long a missing or running required check may keep the gate pending
         type: number

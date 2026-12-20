@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 #
-# ci-gate-caller.sh — render and drift-check the CI/gate caller in a consumer checkout.
+# ci-gate-caller.sh — render and drift-check the CI / gate caller in a consumer checkout.
 #
 #   ci-gate-caller.sh render --suite DIR --suite-sha <40hex> --repo OWNER/NAME --checkout DIR
 #                            [--skip-consumer-checker] [--context CTX]
@@ -61,7 +61,7 @@ mode=$1; shift
 [[ $mode == render || $mode == check ]] || usage
 suite='' sha='' repo='' checkout='' ctx='' ctx_given=0
 skip_checker=0
-DEFAULT_CTX="CI/gate"
+DEFAULT_CTX="CI / gate"
 # The commit-status context the caller publishes. Same guard as ci-gate.yml (1 to 128 characters, an
 # alphanumeric first, then [A-Za-z0-9._/-] with single interior spaces), so "CI/gate" and "CI / gate" pass.
 valid_ctx() { local c=$1; (( ${#c} >= 1 && ${#c} <= 128 )) && [[ $c =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]|\ [A-Za-z0-9._/-]){0,127}$ ]]; }
@@ -296,7 +296,7 @@ else
     flag pin-not-40hex "'${pins[0]}' is not a lowercase 40-hex SHA"
   else
     pin=${pins[0]}
-    # The context is a per-repository value (a repository whose ruleset spells it "CI / gate"): read it from the
+    # The context is a per-repository value (a legacy repository whose ruleset still spells it "CI/gate"): read it from the
     # caller itself, require ONE valid value, and compare against the template rendered with that value.
     cctx=$DEFAULT_CTX
     ctx_txt=$(sed -nE 's/^[[:space:]]*context:[[:space:]]*"([^"]*)"[[:space:]]*(#.*)?$/\1/p' "$caller" | sort -u) || die "cannot read $caller" 2

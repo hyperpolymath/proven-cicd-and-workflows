@@ -10,11 +10,11 @@
 # refused): read the row as "unknown", never as "no". The token needs read access to each repository and its rules
 # (a fine-grained token: Metadata and Contents read). Nothing is written anywhere.
 #
-# Usage: scripts/ci-gate-handoff-audit.sh [--context CTX] [profiles-dir]      (default CTX CI/gate, the template's)
+# Usage: scripts/ci-gate-handoff-audit.sh [--context CTX] [profiles-dir]      (default CTX 'CI / gate', the template's)
 # The suite's own caller (ci-gate-caller.yml) publishes `CI / gate`; its row is audited with that file and context.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-ctx='CI/gate'
+ctx='CI / gate'
 if [[ ${1:-} == --context ]]; then ctx=${2:?--context needs a value}; shift 2; fi
 dir=${1:-$here/profiles/ci-gate}
 caller_path=${CALLER_PATH:-.github/workflows/ci-gate.yml}
@@ -25,7 +25,7 @@ while IFS= read -r f; do
   [[ $repo =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ ]] || continue
   c=$ctx cp=$caller_path
   # the suite gates itself through its own local caller, publishing `CI / gate` (docs/CI-GATE.adoc, "The suite gates itself")
-  if [[ $repo == hyperpolymath/proven-cicd-and-workflows ]]; then cp=.github/workflows/ci-gate-caller.yml; [[ $ctx == CI/gate ]] && c='CI / gate'; fi
+  if [[ $repo == hyperpolymath/proven-cicd-and-workflows ]]; then cp=.github/workflows/ci-gate-caller.yml; [[ $ctx == 'CI / gate' ]] && c='CI / gate'; fi
   br=$(gh api "repos/$repo" --jq .default_branch 2> /dev/null) || br=''
   if [[ ! $br =~ ^[A-Za-z0-9._/-]+$ ]]; then
     printf '%s\t?\t?\t?\t?\t?\t?\t0\tthe repository or its default branch could not be read with this token\n' "$repo"; continue
