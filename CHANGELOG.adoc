@@ -3,6 +3,17 @@
 
 == Unreleased
 
+=== Added: the verdict kernel can judge against declared checks (2026-12-23)
+
+* `src/Assurance/Registry.idr`: `judge` takes a registry of declared checks and the receipts that arrived, and applies
+  the unchanged `decide` to one observation per declared check. Proved for every registry size: a missing or duplicated
+  receipt cannot pass, zero items or an unexercised planted fault earns no credit, and losing the only receipt for a
+  check never turns `Blocked` into `Passed`.
+* `tests/assurance-kernel.sh`: three more false theorems and six weakened definitions, each of which must break the
+  proof that names it. A weakening that changes nothing fails the test.
+* Experimental and not enforcing: no adapter produces these receipts and nothing calls `judge`. `decide`, the GitHub
+  bridge and every action are unchanged.
+
 === Fixed: the dead idrisiser canary subject is removed (2026-12-17)
 
 * `config/gitleaks/consumer-canaries.json` drops `hyperpolymath/idrisiser`: its repository is not found, so `Audit hyperpolymath/idrisiser` failed at checkout on any change to the canary workflow or manifest. No other repository is substituted; the owner chooses replacements. The manifest validator accepts 1 to 5 subjects, so two remain valid.
