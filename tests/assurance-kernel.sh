@@ -116,3 +116,30 @@ weaken_registry 'the first of two receipts wins' conflictingReceiptsCannotPass \
   's/^resolved \[r\] = /resolved (r :: _) = /'
 weaken_registry 'nothing is ever credited' allReportedPasses \
   's/^credited CompletedSuccess (S _) WentRed = .*/credited CompletedSuccess (S _) WentRed = NeverStarted/'
+
+# Assurance.VerdictLaws: weaken the verdict itself. Each of these left every theorem in
+# Assurance.Verdict standing, because those cover chosen observations at the head of the list.
+weaken_verdict() {
+  local label="$1" theorem="$2" script="$3" verdict=src/Assurance/Verdict.idr
+  restore_sources
+  sed "$script" "$root/$verdict" > "$tmp/$verdict"
+  if cmp -s "$root/$verdict" "$tmp/$verdict"; then
+    echo "FAIL: weakening '$label' did not change the source" >&2
+    exit 1
+  fi
+  if (cd "$tmp" && idris2 --build assurance-kernel.ipkg) >"$tmp/negative.log" 2>&1; then
+    echo "FAIL: every proof still checks with '$label'" >&2
+    exit 1
+  fi
+  if ! grep -Fq "$theorem" "$tmp/negative.log"; then
+    echo "FAIL: '$label' broke something other than $theorem" >&2
+    cat "$tmp/negative.log" >&2
+    exit 1
+  fi
+  echo "ok: '$label' breaks $theorem"
+}
+
+weaken_verdict 'a skipped conditional check is acceptable' requiredAndAcceptable \
+  's/^acceptable _ = False$/acceptable (MkObservation Conditional Applies Skipped _ _) = True\n&/'
+weaken_verdict 'a conditional success from an old revision is acceptable' requiredAndAcceptable \
+  's/^acceptable _ = False$/acceptable (MkObservation Conditional Applies CompletedSuccess PreviousRevision AdmissionVerified) = True\n&/'
