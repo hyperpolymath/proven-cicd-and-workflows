@@ -1,0 +1,8 @@
+jobs:
+  gate:
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@abc
+    with:
+      context: "CI / gate"
+  scan:
+    with:
+      context: "scan / gitleaks"
