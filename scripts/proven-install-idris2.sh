@@ -8,7 +8,7 @@
 # already there that reports the same version is kept. Exit status: 0 the
 # pinned compiler is usable, 1 the build or its check failed, 2 could not run.
 set -euo pipefail
-die() { echo "::error::proven-install-idris2: $2" >&2; exit "$1"; }
+die() { local rc=$1 msg=$2; echo "::error::proven-install-idris2: $msg" >&2; exit "$rc"; }
 
 [[ $# -eq 1 && -n $1 ]] || die 2 "usage: proven-install-idris2.sh VERSION"
 version=$1
