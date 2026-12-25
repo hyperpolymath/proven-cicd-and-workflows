@@ -184,6 +184,19 @@ done
 mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "$(printf 'x%.0s' {1..128})"; expect "a 128-character context is accepted" 0 "wrote"
 mk; check --repo "$REPO" --context "CI/gate"; expect "--context is a render option, not a check option" 2 "render option"
 
+echo "== a pin whose gate accepts only 'CI / gate': no other name is rendered or passes check =="
+# The fixture pin carries the REAL reusable, so a reworded guard there fails these cases rather than passing silently.
+PREV=$(git -C "$SUITE" rev-parse HEAD); git -C "$SUITE" checkout -q "$SHA_A"   # a commit whose template, profile and validator are good
+mkdir -p "$SUITE/.github/workflows"; cp "$ROOT/.github/workflows/ci-gate.yml" "$SUITE/.github/workflows/ci-gate.yml"
+git -C "$SUITE" add -A; git -C "$SUITE" -c user.name=t -c user.email=t@example.invalid -c commit.gpgsign=false commit -qm "reusable with the name guard"
+SHA_NAME=$(git -C "$SUITE" rev-parse HEAD); git -C "$SUITE" checkout -q "$PREV"
+mk; T0=$(tree); run render --suite "$SUITE" --suite-sha "$SHA_NAME" --repo "$REPO" --checkout "$C" --context "CI/gate"; expect "render refuses 'CI/gate' at that pin" 1 "accepts only 'CI / gate'"
+[ "$(tree)" = "$T0" ] && ok "nothing written by the refused render" || bad "the refused render wrote files"
+mk; run render --suite "$SUITE" --suite-sha "$SHA_NAME" --repo "$REPO" --checkout "$C"; expect "render with the default name at that pin" 0 "wrote"
+check --repo "$REPO"; expect "and it checks clean" 0 "clean"
+sed -i 's#context: "CI / gate"#context: "CI/gate"#' "$C/.github/workflows/ci-gate.yml"
+check --repo "$REPO"; expect "the same caller with 'CI/gate' is drift" 1 "DRIFT context-refused"
+
 echo "== check on a clean tree, then each drift kind =="
 clean() { mk; cp "$ROOT/tests/fixtures/actions-lock/v0.0.2.lock" "$C/.github/workflows/actions.lock"; render >/dev/null; F="$C/.github/workflows/ci-gate.yml"; L="$C/.github/workflows/actions.lock"; }
 clean; T0=$(tree); check --repo "$REPO"; expect "clean tree with lock" 0 "clean"
