@@ -1763,6 +1763,22 @@ chk "api: no profile in any case fails closed with the existing message" \
 # a listing that cannot be produced fails closed too
 RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/nonexistent" rp_run ok
 chk "git: an empty listing is no match: fail closed with the existing message" "$RC/$(grep -c '::error::no CI/gate profile for example/Absent' "$WORK/rp/out")" "1/1"
+echo "== a failed verdict says why: the status names the profile path or the endpoint and the error =="
+# The profile step and the failure step run as the workflow runs them, sharing RUNNER_TEMP.
+why_status() { # -> EOUT and posts.log: the failure step, after the profile step that just ran
+  pubreset; fallback RUNNER_TEMP="$WORK/rp/tmp"; cut -f2 "$FAKEGH/posts.log"
+}
+RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/list-none" rp_run ok
+chk "no profile at the pin: the status names the profile path and the suite commit" \
+  "$(why_status)" "ci-gate: no profile profiles/ci-gate/example/Absent.json at suite@cccccccc; add it or re-pin"
+RP_REPO=example/repo RP_MISSING=scripts/ci-gate-verdict.sh rp_run fail
+chk "a suite file the API will not serve: the status names it and the commit" \
+  "$(why_status | cut -d: -f1,2)" "ci-gate: cannot read scripts/ci-gate-verdict.sh@cccccccc"
+rm -f "$WORK/rp/tmp/ci-gate-reason"
+chk "control: with no recorded reason the generic text stands" "$(why_status)" "$FB"
+pubreset; snap 1 "$DONE"; echo perm403 > "$FAKEGH/limits"; publish
+chk "a refused read (403): the status names what was read, the error and the endpoint" \
+  "$RC/$NPOSTS/$(post_n 1 | cut -f1,2)" "$(printf '1/1/failure\tci-gate: could not read the workflow runs: HTTP 403 from GET repos/example/repo/actions/runs')"
 echo "== the publisher and the sweep refuse a malformed coordinate; a .github repository resolves =="
 jq '.repository = "example/.github"' "$FX/profile.json" > "$SUITE_DIR/profiles/ci-gate/example/.github.json"
 pubreset; snap 1 "$DONE"; publish REPO=example/.github
