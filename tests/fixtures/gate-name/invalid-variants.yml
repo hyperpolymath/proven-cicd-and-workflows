@@ -1,0 +1,9 @@
+jobs:
+  a:
+    with: {context: "CI/ gate"}
+  b:
+    with:
+      context: 'ci / gate'
+  c:
+    with:
+      context: "CI-gate"

@@ -953,7 +953,8 @@ ho "$HOD/ok.yml" FACTS=1 FAKE_RULES_FAIL=1
 chk "FACTS=1 marks what it could not read as ?" "$(cut -f4-6 <<<"$HOOUT" | tr '\t' ',')" "?,?,0"
 echo "-- ci-gate-handoff-audit.sh: the per-consumer table (what the owner runs with a token that can read the consumers) --"
 AP="$HOD/profiles"; mkdir -p "$AP/o"; : > "$AP/o/alpha.json"; : > "$AP/o/beta.json"
-audit() { PATH="$HOD/bin:$PATH" FAKE_CALLER="$HOD/ok.yml" FAKE_RULES="$HOD/rules.status.json" FAKE_BRANCH="$HOD/branch.unprotected.json" env "$@" bash "$ROOT/scripts/ci-gate-handoff-audit.sh" "$AP" 2>/dev/null; }
+echo "[{\"type\":\"deletion\",\"ruleset_id\":1},$(rule 'CI / gate')]" > "$HOD/rules.canonical.json"
+audit() { PATH="$HOD/bin:$PATH" FAKE_CALLER="$HOD/ok.yml" FAKE_RULES="$HOD/rules.canonical.json" FAKE_BRANCH="$HOD/branch.unprotected.json" env "$@" bash "$ROOT/scripts/ci-gate-handoff-audit.sh" "$AP" 2>/dev/null; }
 A=$(audit)
 chk "audit: a header plus one row per profile" "$(grep -c . <<<"$A")" 3
 chk "audit: a consumer with the event-driven caller and the status required: handoff=1" "$(awk -F'\t' '$1=="o/alpha"{print $3","$4","$5","$6","$7","$8}' <<<"$A")" "yes,yes,yes,yes,no,1"
@@ -1117,7 +1118,7 @@ early() { # [VAR=value ...] -> RC, EOUT; the workflow's early pending step for a
     REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1 "$@" bash "$WORK/early.sh" 2>&1); RC=$?
 }
 fallback() { # [VAR=value ...] -> RC, EOUT; the workflow's failure fallback step
-  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate \
+  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run REPO=example/repo HEAD_SHA="$SHA" CONTEXT='CI / gate' \
     SERVER_URL=https://github.com RUN_ID=1 "$@" bash "$WORK/fallback.sh" 2>&1); RC=$?
 }
 attempts() { grep -c . "$FAKEGH/attempts.log" 2>/dev/null || echo 0; }
@@ -1180,12 +1181,14 @@ echo "-- the failure fallback step --"
 FB='ci-gate could not produce a verdict (profile or API error); see the run'
 pubreset; printf '%s\n' "$RETRY_3" > "$FAKEGH/ratelimit"; fallback
 chk "fallback: rate limited once, then the failure is written" "$RC/$(attempts)/$(sleeps)/$(cut -f1 "$FAKEGH/posts.log")" "0/2/3/failure"
-pubreset; printf '%s\tCI/gate\tfailure\t%s\n' "$SHA" "$FB" > "$FAKEGH/status.log"; fallback
+pubreset; printf '%s\tCI / gate\tfailure\t%s\n' "$SHA" "$FB" > "$FAKEGH/status.log"; fallback
 chk "fallback: the same failure already stands: skipped" "$RC/$(attempts)/$(grep -c 'write skipped' <<<"$EOUT")" "0/0/1"
 pubreset; for _ in 1 2 3 4 5; do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"; fallback
 chk "fallback: exhausted, it warns and the step still ends" "$RC/$(attempts)/$(grep -c 'could not publish the failure status either' <<<"$EOUT")/$(grep -c 'rate limited, no verdict' <<<"$EOUT")" "0/5/1/1"
 pubreset; fallback EVENT_NAME=schedule
 chk "fallback: a sweep event writes nothing" "$RC/$(attempts)" "0/0"
+pubreset; fallback CONTEXT=CI/gate
+chk "fallback: a refused name writes no status at all" "$RC/$(attempts)" "0/0"
 
 echo "-- the publisher (verdict writes) --"
 pubreset; snap 1 "$DONE"; printf '%s\n' "$RETRY_3" > "$FAKEGH/ratelimit"; : > "$FAKEGH/rl.sleeps"
@@ -1580,6 +1583,65 @@ tmutant tcase_silence 'the PR numbers are not handed over'  'prenv=(-u PR_NUMBER
 tmutant tcase_listfail 'a failed listing is passed on as an empty set' 'prenv=(-u PR_NUMBERS); ((listed == 0)) || prenv=(PR_NUMBERS="$prs")' 'prenv=(PR_NUMBERS="$prs")'
 pubreset; mk_standin
 
+echo "-- the label path end to end: refused, labelled, green at the next sweep (real sweep, publisher and guard) --"
+# A label event starts no workflow_run, so the owner's label reaches the gate through a sweep. The cases above drive
+# the real guard without the sweep, and the sweep with a stand-in guard; these cases drive both together, keep ONE
+# status history per case, and read the status that stands at the end, which is what the merge rule reads.
+cp "$ROOT/scripts/ci-gate-sweep.sh" "$SUITE_R/scripts/"
+LGUARD="$SUITE_R/scripts/ci-gate-tamper-guard.sh"; LSWEEP="$SUITE_R/scripts/ci-gate-sweep.sh"
+lreset() { # PR #7 at head 31 touches a gate file, every required check passed; the default branch head is 32
+  g_reset; g_files scripts/ci-gate-publish.sh; set_pulls "7 $T1 31"; set_default 32; g_heads 31
+  sweep_sha 31 "$DONE"; sweep_sha 32 "$DONE"
+}
+g_heads() { jq -cn --arg s "$(sha_n "$1")" '{"7": $s}' > "$FAKEGH/heads.json"; }
+lsweep() { local SUITE_DIR="$SUITE_R"; sweep "$@"; }   # `sweep` runs the sweep script of $SUITE_DIR
+stands() { awk -F'\t' -v s="$(sha_n "$1")" '$1 == s && $2 == "CI/gate" { v = $3 } END { print v }' "$FAKEGH/status.log"; }
+LABEL="labeled gate-change-approved"; UNLABEL="unlabeled gate-change-approved"
+lcase_green() { # refused first, then the owner labels the same commit, then green
+  lreset; lsweep; L1=$(stands 31)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L2=$(stands 31)/$RC
+  [[ $L1 == failure/1 && $L2 == success/0 ]]
+}
+lcase_dev() { # the same label from someone who is not an admin changes nothing
+  lreset; lsweep; g_events "$LABEL 2026-11-17T11:00:00Z dev"; lsweep; L1=$(stands 31)/$RC; [[ $L1 == failure/1 ]]
+}
+lcase_withdrawn() { # approval taken back: the standing success is replaced
+  lreset; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss" "$UNLABEL 2026-11-17T11:30:00Z boss"; lsweep; L2=$(stands 31)/$RC
+  [[ $L1 == success/0 && $L2 == failure/1 ]]
+}
+lcase_push() { # a push after the approval: the new head is refused until the owner applies the label again
+  lreset; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC
+  set_pulls "7 2026-11-17T12:00:00Z 33"; g_heads 33; sweep_sha 33 "$DONE"; g_commits 2026-11-17T10:00:00Z 2026-11-17T12:00:00Z
+  lsweep; L2=$(stands 33)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss" "$UNLABEL 2026-11-17T12:30:00Z boss" "$LABEL 2026-11-17T12:30:01Z boss"; lsweep; L3=$(stands 33)/$RC
+  [[ $L1 == success/0 && $L2 == failure/1 && $L3 == success/0 ]]
+}
+lcase_checks() { # the label approves the gate files only: a failed required check still refuses
+  lreset; sweep_sha 31 "$DONE" "$TESTFAIL"; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC; [[ $L1 == failure/1 ]]
+}
+lcase_green && ok "an unapproved gate-file change is refused; the owner's label turns the same commit green at the next sweep" || bad "label path: before the label '$L1', after it '$L2' (expected failure/1, success/0)"
+lsweep; chk "a further sweep of the approved commit writes no new status" "$(count_for 31)" 2
+lcase_dev && ok "a label from a write actor leaves the commit refused" || bad "a write actor's label gave '$L1'"
+lcase_withdrawn && ok "the label is withdrawn: the standing success becomes failure at the next sweep" || bad "withdrawn label: '$L1' then '$L2' (expected success/0, failure/1)"
+lcase_push && ok "a push after the label is refused until the owner applies the label again" || bad "push after the label: '$L1', '$L2', '$L3' (expected success/0, failure/1, success/0)"
+lcase_checks && ok "the label does not excuse a failed required check" || bad "a failed check under the label gave '$L1'"
+lmutant() { # <case> <what> <file> <old> <new>: the case must fail when <old> (one place) reads <new>
+  cp "$3" "$WORK/label.orig"
+  if ! OLD="$4" NEW="$5" perl -0777 -e 'open(F, "<", $ARGV[0]) or die; $s = <F>; close F; ($o, $n) = @ENV{qw(OLD NEW)}; exit 1 if (() = $s =~ /\Q$o\E/g) != 1; $i = index($s, $o); substr($s, $i, length $o) = $n; open(G, ">", $ARGV[0]) or die; print G $s' "$3"; then
+    bad "label mutant '$2': anchor not found once"
+  elif "$1" > /dev/null 2>&1; then bad "label mutant survived: $2"
+  else ok "label mutant killed: $2 (by $1)"; fi
+  cp "$WORK/label.orig" "$3"
+}
+lmutant lcase_green     'the label is never accepted'                     "$LGUARD" '[[ $perm == admin ]]' 'false'
+lmutant lcase_dev       'any permission will do'                          "$LGUARD" '[[ $perm == admin ]]' 'true'
+lmutant lcase_withdrawn 'a withdrawn label still counts'                  "$LGUARD" 'if .event == "labeled" then [.at' 'if true then [.at'
+lmutant lcase_push      'a label older than the newest commit is accepted' "$LGUARD" '(( applied > newest ))' 'true'
+lmutant lcase_green     'the sweep hands over no pull request'            "$LSWEEP" 'prenv=(PR_NUMBERS="$prs")' 'prenv=(PR_NUMBERS=)'
+lcase_green && ok "control: after the mutants, the restored scripts pass again" || bad "the scripts were not restored after the mutants"
+g_reset; pubreset; mk_standin
+
 echo "== repository coordinate: a leading dot is a name; traversal and malformed ones are not =="
 step_script() { # <file> <step name prefix> -> the step's run: block, de-indented
   awk -v name="$2" '
@@ -1592,11 +1654,12 @@ step_script() { # <file> <step name prefix> -> the step's run: block, de-indente
 step_script "$WORKFLOW" "Refuse anything but a workflow_run" > "$WORK/refuse.sh"
 [ -s "$WORK/refuse.sh" ] && ok "extracted the workflow's validation step" || bad "could not extract the validation step"
 refuse() { # VAR=value ... -> RC; defaults: a valid pull_request
-  env EVENT_NAME=pull_request HEAD_SHA="$(printf 'b%.0s' $(seq 40))" REPO=example/repo CONTEXT=CI/gate TIMEOUT_MINUTES=180 \
+  env EVENT_NAME=pull_request HEAD_SHA="$(printf 'b%.0s' $(seq 40))" REPO=example/repo CONTEXT='CI / gate' TIMEOUT_MINUTES=180 \
     WAIT_MINUTES=30 POLL_SECONDS=20 QUIET_SECONDS=30 "$@" bash "$WORK/refuse.sh" > /dev/null 2>&1
   RC=$?
 }
 refuse; chk "the default inputs are accepted" "$RC" 0
+for c in CI/gate 'CI/ gate' 'ci / gate' CI-gate; do refuse CONTEXT="$c"; chk "the workflow refuses the name '$c'" "$RC" 1; done
 refuse REPO=example/.github; chk "the workflow accepts example/.github" "$RC" 0
 refuse REPO=example/.github-private; chk "the workflow accepts a leading-dot name with more" "$RC" 0
 refuse REPO=o/r.js; chk "the workflow accepts a dot inside a name" "$RC" 0
@@ -1703,6 +1766,22 @@ chk "api: no profile in any case fails closed with the existing message" \
 # a listing that cannot be produced fails closed too
 RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/nonexistent" rp_run ok
 chk "git: an empty listing is no match: fail closed with the existing message" "$RC/$(grep -c '::error::no CI/gate profile for example/Absent' "$WORK/rp/out")" "1/1"
+echo "== a failed verdict says why: the status names the profile path or the endpoint and the error =="
+# The profile step and the failure step run as the workflow runs them, sharing RUNNER_TEMP.
+why_status() { # -> EOUT and posts.log: the failure step, after the profile step that just ran
+  pubreset; fallback RUNNER_TEMP="$WORK/rp/tmp"; cut -f2 "$FAKEGH/posts.log"
+}
+RP_REPO=example/Absent RP_MISSING=profiles/ci-gate/example/Absent.json RP_LISTING="$WORK/rp/list-none" rp_run ok
+chk "no profile at the pin: the status names the profile path and the suite commit" \
+  "$(why_status)" "ci-gate: no profile profiles/ci-gate/example/Absent.json at suite@cccccccc; add it or re-pin"
+RP_REPO=example/repo RP_MISSING=scripts/ci-gate-verdict.sh rp_run fail
+chk "a suite file the API will not serve: the status names it and the commit" \
+  "$(why_status | cut -d: -f1,2)" "ci-gate: cannot read scripts/ci-gate-verdict.sh@cccccccc"
+rm -f "$WORK/rp/tmp/ci-gate-reason"
+chk "control: with no recorded reason the generic text stands" "$(why_status)" "$FB"
+pubreset; snap 1 "$DONE"; echo perm403 > "$FAKEGH/limits"; publish
+chk "a refused read (403): the status names what was read, the error and the endpoint" \
+  "$RC/$NPOSTS/$(post_n 1 | cut -f1,2)" "$(printf '1/1/failure\tci-gate: could not read the workflow runs: HTTP 403 from GET repos/example/repo/actions/runs')"
 echo "== the publisher and the sweep refuse a malformed coordinate; a .github repository resolves =="
 jq '.repository = "example/.github"' "$FX/profile.json" > "$SUITE_DIR/profiles/ci-gate/example/.github.json"
 pubreset; snap 1 "$DONE"; publish REPO=example/.github
@@ -1899,7 +1978,7 @@ grep -q 'git -C "$src" fetch -q --depth 1 --no-tags "https://github.com/$WF_REPO
   && ok "ci-gate.yml reads the suite with one shallow git fetch of the pinned commit and checks FETCH_HEAD" || bad "ci-gate.yml does not git-fetch the pinned suite commit with a FETCH_HEAD check"
 ! grep -qE '^[[:space:]]*gh api -X POST' <(sed -n '/- name: Evaluate the commit/,/- name: Publish a failure/p' "$WORKFLOW") && ok "the evaluate step publishes only through the script" || bad "the evaluate step posts a status itself"
 grep -qE '^  gate:' "$WORKFLOW" && ok "job id is gate" || bad "job id is not gate"
-grep -qE 'default: *"?CI/gate"?' "$WORKFLOW" && ok "context input defaults to CI/gate" || bad "context default is not CI/gate"
+grep -qE 'default: *"CI / gate"' "$WORKFLOW" && ok "context input defaults to CI / gate" || bad "context default is not CI / gate"
 grep -qE 'default: *180' "$WORKFLOW" && ok "timeout_minutes defaults to 180" || bad "timeout_minutes default is not 180"
 WAIT_GUARD=$(sed -n '/# Reserve ten minutes/,/      - name: /{ /      - name: /d; s/^          //; p; }' "$WORKFLOW")
 for spec in 0:0 30:0 50:0 51:1 60:1 999999999999999999999999:1; do
@@ -1940,7 +2019,7 @@ tpl_code "$TEMPLATE" | grep -qxF '    types: [completed, in_progress]' && ! tpl_
 tpl_code "$FX/bad-template.yml" | grep -qxF "$GATE_IF" && bad "control: the planted bad template passes the exact if:" || ok "control: the exact if: check rejects the planted bad template"
 tpl_code "$TEMPLATE" | grep -qxF '      checks: read' && ok "template grants checks: read (the one check-runs read)" || bad "template does not grant checks: read"
 tpl_code "$TEMPLATE" | grep -qE '^  gate:' && ok "template job id is gate" || bad "template job id is not gate"
-tpl_code "$TEMPLATE" | grep -qE 'context: *"CI/gate"' && ok "template publishes CI/gate" || bad "template does not publish CI/gate"
+tpl_code "$TEMPLATE" | grep -qE 'context: *"CI / gate"' && ok "template publishes CI / gate" || bad "template does not publish CI / gate"
 
 echo "== the suite gates itself (dogfood) =="
 SELF="$ROOT/.github/workflows/ci-gate-caller.yml"

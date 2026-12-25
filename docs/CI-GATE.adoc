@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: CC-BY-SA-4.0
-= Interim CI/gate
+= Interim CI / gate
 
 The Branch-Floor rulesets on `main` of some estate repositories require the commit-status
-context `CI/gate`, and nothing emitted it. This is a swappable interim gate that does. A later
+context `CI/gate`, and nothing emitted it. This is a swappable interim gate that does; the canonical context is now `CI / gate` (template and reusable default), and a legacy consumer keeps `CI/gate` only until its paired caller+ruleset rename. A later
 A3 `estate-gate` replaces it by changing one pin and one context name in each caller.
 
 * Reusable: `.github/workflows/ci-gate.yml` (job id `gate`).
@@ -27,12 +27,13 @@ which can never equal `CI/gate`. The same publisher folds the gate tamper guard 
 `templates/ci-gate-caller.yml` is a thin caller. Its header is retired on purpose: it holds the SPDX line and a pointer to this document, and `tests/ci-gate.sh` ("caller shape") fails when prose creeps back. Every rule that header used to state is here.
 
 * *Thin.* Do not copy the reusable's jobs into a consumer: a copy freezes at one suite commit and never receives a fix. `scripts/ci-gate-caller.sh` renders and drift-checks the caller ("Rendering and drift-checking a consumer's caller").
-* *A commit status, not a check run.* It emits the commit status `CI/gate`, which the Branch-Floor ruleset requires, because a job inside a reusable workflow gets the check-run name `<caller job> / <called job>` (as in `rust-ci / Cargo test`), which always contains " / " and can never equal `CI/gate`.
+* *A commit status, not a check run.* It emits the commit status `CI / gate` (a legacy consumer not yet renamed emits `CI/gate`), which the Branch-Floor ruleset requires, because a job inside a reusable workflow gets the check-run name `<caller job> / <called job>` (as in `rust-ci / Cargo test`), which always contains " / " and can never equal `CI/gate`.
 * *Job id and pin.* The job id MUST stay `gate`. The pin is a full commit SHA, never `@main` or a tag (the account enforces `sha_pinning_required`). An A3 `estate-gate` replaces this interim gate by changing ONE pin and ONE context (`with: context`) in each caller.
 * *Triggers.* `workflow_run`, `schedule` and `workflow_dispatch` all run from the DEFAULT branch, so a pull request cannot alter the caller, its pin or its list. The pull request that adds the caller can therefore never receive `CI/gate` from them and would be merged past the gate once (owner action) without the `gate-pr` job on `pull_request` ("The pull_request start", "Bootstrap").
 * *Sweep.* `schedule` and `workflow_dispatch` run a sweep: the reusable lists the open pull requests and the default-branch head and re-evaluates each distinct head SHA with the same guarded publisher, so a stale state normally lasts until the next sweep. A sweep is itself an evaluator, last-writer-wins, and GitHub may delay or skip scheduled runs ("Residual limit"). The cron runs at minutes 7, 22, 37 and 52 of every hour: keep the minutes off :00 and :30, where scheduled load is highest. The sweep reads open pull requests, so the caller must grant `pull-requests: read`.
 * *Workflow starts.* `workflow_run` also fires when a run STARTS (`in_progress`, which GitHub also sends for a rerun): any active run makes the verdict pending, so a rerun replaces a stale success with pending, approximating a native required check; `completed` then re-evaluates it ("Residual limit").
 * *The required-check list is not in the consumer.* It lives in `profiles/ci-gate/<owner>/<repo>.json` of this suite at the pinned SHA, selected by `github.repository`. A repository with no profile there fails the gate closed until one is added.
+* *A failure names its cause.* When no verdict can be produced the status reads `ci-gate: <reason>`, for example `no profile profiles/ci-gate/<owner>/<repo>.json at suite@<sha8>; add it or re-pin` (GitHub cuts it at 140 characters; the run log has the full line). A profile added after the consumer's pinned SHA is not seen until the consumer re-pins: `scripts/ci-gate-caller.sh check` reports that as `profile-missing`.
 * *No `concurrency:` block.* Serialising per SHA would delay the `in_progress` caller behind a running evaluation that then writes a stale success. The reusable's own job cancels a running evaluation of the same SHA instead and re-reads the runs just before it writes; `tests/ci-gate.sh` asserts the template has no concurrency block.
 * *REST budget.* `workflows: ["**", "!CI gate"]` starts the gate for every workflow. If the profile's required checks come from a few workflows, naming them (`workflows: ["CI", "Lint"]`) cuts the events; keep that list in step with the profile ("REST budget and rate limits").
 * *No `secrets:` line.* The reusable consumes none.
@@ -137,7 +138,7 @@ The reusable accepts `workflow_run`, `pull_request`, `schedule` and `workflow_di
 [cols="1,4",options="header"]
 |===
 |Field |Statement
-|Events |`workflow_run` (one commit), `pull_request` (the pull request head, through the same-repository `gate-pr` job), `schedule` and `workflow_dispatch` (a sweep of every open pull request head and the default branch head, at most 100 SHAs). Any other event is refused: red job, no status. (default `CI/gate`; the one swappable name; 1 to 128 characters: an alphanumeric first, then `[A-Za-z0-9._/-]` with single interior spaces, so `CI/gate` and `CI / gate` pass and a leading, trailing or repeated space, a tab or a newline does not; the regex `^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$` alone would admit up to 255 characters, so the length is checked separately; the validation step and the failure fallback carry the identical guard), `timeout_minutes` (default 180). The repository is never an input: the profile is selected by `github.repository`. No `secrets:`.
+|Events |`workflow_run` (one commit), `pull_request` (the pull request head, through the same-repository `gate-pr` job), `schedule` and `workflow_dispatch` (a sweep of every open pull request head and the default branch head, at most 100 SHAs). Any other event is refused: red job, no status. (default `CI / gate`; the one swappable name; 1 to 128 characters: an alphanumeric first, then `[A-Za-z0-9._/-]` with single interior spaces, so `CI/gate` and `CI / gate` pass and a leading, trailing or repeated space, a tab or a newline does not; the regex `^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$` alone would admit up to 255 characters, so the length is checked separately; the validation step and the failure fallback carry the identical guard), `timeout_minutes` (default 180). The repository is never an input: the profile is selected by `github.repository`. No `secrets:`.
 |Side effects |On an admitted `in_progress` event (a re-run: the callers admit `run_attempt > 1` only) one `POST /repos/{repo}/statuses/{head_sha}` of `pending` ("a required workflow is re-running; re-evaluating on completion"), skipped when it already stands, and nothing else; on every other event a verdict POST, repeated if the settle guard or the post-write verification finds the runs moved (at most 5 rounds on `workflow_run`, then `pending` "runs still changing"; `pull_request` continues settling until the wait deadline, then fails), with the context, state, description (at most 140 characters) and a `target_url` to the gate run, except that a write identical in context, state and description to the status already standing is skipped; each write is preceded by a read of the combined status of the commit; a step summary. Nothing else is written. Pending is a normal wait for the next `workflow_run`. On `pull_request`, unfinished checks are polled until the elapsed wait deadline; a success invalidated by moving runs is replaced with pending before waiting, and unsettled runs at the deadline produce failure.
 |Permissions |Granted by the caller: `statuses: write`, `actions: read`, `checks: read` (the one check-runs read), `contents: read`, `pull-requests: read` (read only by the sweep). The reusable asks for exactly these and no more.
 |Subjects |The head commit of the triggering workflow run or pull request, in the repository the caller lives in. Required checks are Actions job names in the suite's profile for that repository. Third-party checks are out of scope.
@@ -159,7 +160,7 @@ The reusable accepts `workflow_run`, `pull_request`, `schedule` and `workflow_di
 
 == Bootstrap
 
-`workflow_run` and `schedule` run only from the default branch (and `workflow_dispatch` only for a workflow file that exists there). During bootstrap, the permanent `pull_request` path starts `gate-pr` from the pull request branch. It calls the reusable, waits within the configured budget for required checks, and publishes the required status on the pull request head (`CI/gate` for consumers, `CI / gate` for the suite). This lets a same-repository bootstrap pull request satisfy the gate before the caller reaches the default branch.
+`workflow_run` and `schedule` run only from the default branch (and `workflow_dispatch` only for a workflow file that exists there). During bootstrap, the permanent `pull_request` path starts `gate-pr` from the pull request branch. It calls the reusable, waits within the configured budget for required checks, and publishes the required status on the pull request head (`CI / gate` for consumers and the suite; `CI/gate` for a legacy consumer not yet renamed). This lets a same-repository bootstrap pull request satisfy the gate before the caller reaches the default branch.
 
 The caller must grant `statuses: write`; a fork's or Dependabot's `pull_request` token cannot write statuses. The same-repository condition excludes forks, and the `user.login != 'dependabot[bot]'` condition excludes Dependabot, whose branches are same-repository but whose token is read-only; neither condition grants a restricted token write access. Those pull requests depend on the default-branch `workflow_run` evaluator, which is unavailable until bootstrap is merged. After bootstrap, `workflow_run` evaluates later pull requests and reruns, including fork heads; `gate-pr` remains enabled for same-repository pull requests. Bootstrap does not make the pull request branch trusted: see "Tamper guard" below.
 
@@ -197,7 +198,7 @@ Because the `pull_request` job runs from the pull request's own branch, a pull r
 
 *Gate files* (a rename counts through both its old and its new name): `.github/workflows/ci-gate*.yml` and `.yaml` (callers, reusable), `scripts/check-required-contexts.sh`, `scripts/ci-gate-*.sh`, `scripts/validate-ci-gate-profile.sh`, `templates/ci-gate*.yml`, `profiles/ci-gate/**`, AND every `workflow` path named in the repository's own profile. The last class is new here: #163's protected list did not include the workflows that produce the profile's required checks, so a pull request could rewrite one of them into a no-op job of the same name and pass the gate by itself. The guard reads the profile from the suite at the pinned commit (`PROFILE`); a profile that is missing, unreadable or names no workflow path is an error, not a pass. A profile path is compared literally, never as a glob. A changed file name that contains a newline is refused (error), since it could be split into two names neither of which matches.
 
-*Approval, and who may give it.* The label is the owner's act. *Agents must never apply it.* It is re-checked at every completed workflow run of the head, at every evaluation by the `pull_request` job and at every sweep. The label is valid only if (a) its latest label event is `labeled`, (b) the actor of that event holds `admin` on the repository (`GET repos/{repo}/collaborators/{login}/permission` answers `.permission == "admin"`; a write or maintain actor, a deleted account, a bot, an unreadable or unexpected answer all refuse, and the check fails closed), and (c) that event is later than the newest commit date of the pull request, so the owner removes and re-applies the label after every push. The label name is the single `APPROVAL_LABEL` default in `scripts/ci-gate-tamper-guard.sh` (`gate-change-approved`; the owner has yet to confirm the final name); this document repeats it, and `tests/ci-gate-tamper-guard.sh` fails if they drift. Not verified live: that the gate job's token (`statuses: write`, `actions: read`, `contents: read`, `pull-requests: read`) may read the collaborator permission endpoint; if it may not, the guard fails closed for every gate-file pull request until the permission is granted.
+*Approval, and who may give it.* The label is the owner's act. *Agents must never apply it.* It is re-checked at every completed workflow run of the head, at every evaluation by the `pull_request` job and at every sweep. The label is valid only if (a) its latest label event is `labeled`, (b) the actor of that event holds `admin` on the repository (`GET repos/{repo}/collaborators/{login}/permission` answers `.permission == "admin"`; a write or maintain actor, a deleted account, a bot, an unreadable or unexpected answer all refuse, and the check fails closed), and (c) that event is later than the newest commit date of the pull request, so the owner removes and re-applies the label after every push. The label name is the single `APPROVAL_LABEL` default in `scripts/ci-gate-tamper-guard.sh` (`gate-change-approved`; the owner has yet to confirm the final name); this document repeats it, and `tests/ci-gate-tamper-guard.sh` fails if they drift. Seen live on #276 (2026-12-20): `CI / gate` was `failure` for unapproved gate files at 20:51, the owner applied the label at 20:55, and the waiting `pull_request` job wrote `success` at 21:16, so the gate job's token can read the collaborator permission endpoint. A token that cannot makes the guard fail closed.
 
 *Why not `pull_request_target`.* The guard used to be a separate workflow on `pull_request_target`. An Actions event policy blocks that event (`Event 'pull_request_target' is not allowed to trigger Actions workflows`): the suite's own caller startup-failed on every run from 18 Nov 2026, though it had no pin at all, and GitHub enforces a default block in public repositories from 2 Dec 2026. That caller, its reusable and its template are removed. Every repository that still carries `.github/workflows/ci-gate-tamper-guard-caller.yml` should delete it when it re-pins `ci-gate.yml`; until then that file only startup-fails and judges nothing. *Latency:* a label event triggers no `workflow_run`, so a newly applied label is seen at the next sweep that evaluates the head: usually within about 15 minutes, or at once with a manual `workflow_dispatch` of the CI gate (from the default branch). There is no guaranteed bound. A sweep evaluates at most 100 distinct heads (`CI_GATE_SWEEP_MAX`), most recently updated first, and a manual dispatch has the same cap, so with more open heads the least recently updated may wait several sweeps. A sweep that is rate limited also stops and leaves the rest to the next sweep. A push is seen when its first workflow run completes.
 
@@ -216,6 +217,24 @@ profile is missing or invalid at that commit, makes `actions.lock` carry the emp
 OWNER/NAME]` writes nothing and exits non-zero on drift: a caller that differs from the template at
 its own pinned SHA, a pin that is not 40-hex, a missing or extra lock entry, or a leftover guard
 caller. It needs Go yq v4; `tests/ci-gate-caller.sh` covers both modes offline.
+
+=== A consumer's own test of its caller
+
+A consumer must not copy the caller's expected shape into its own tests: the copy goes stale at the next re-pin. It runs
+`check` from the suite *at its own pin*, so the checker and the template are always the same commit:
+
+[source,bash]
+----
+pin=$(grep -oE 'ci-gate\.yml@[0-9a-f]{40}' .github/workflows/ci-gate.yml | cut -d@ -f2 | sort -u)
+suite=$(mktemp -d)
+git init -q "$suite"
+git -C "$suite" fetch -q --depth 1 --no-tags https://github.com/hyperpolymath/proven-cicd-and-workflows "$pin"
+git -C "$suite" checkout -q FETCH_HEAD
+bash "$suite/scripts/ci-gate-caller.sh" check --suite "$suite" --checkout . --repo "$GITHUB_REPOSITORY"
+----
+
+It needs network access, `jq` and mikefarah `yq` v4 (both on GitHub's Ubuntu runners). It runs code from the pinned
+commit, which the gate jobs already trust. An empty or ambiguous `pin` makes the fetch fail, so the test fails closed.
 
 == What the owner must do once per repository
 
@@ -268,3 +287,23 @@ the PR-head gate, whose normal owner-approval guard remains unchanged.
 Every native required-check workflow must also accept merge_group events.
 Adding only the gate event leaves it waiting for scanners or tests that
 never start. The publisher still executes no consumer or PR code.
+
+The five native workflows the suite's own gate waits on (its profile's workflows: `main-estate-audit.yml`,
+`proven-lock-gate.yml`, `secret-scanner.yml`, `secret-scanner-self-test.yml`, `secret-scanner-legacy.yml`) each carry a
+`merge_group` trigger, and `tests/queue-ready-workflows.sh` asserts, from the profile, that none of them has a `paths`
+filter (GitHub ignores it on a queue run), an `if:` keyed on the pull request (a skipped required job reads as
+passing), a range or base taken from `pull_request.*`, `github.base_ref` or `github.head_ref` (empty on a queue run),
+or a concurrency group that is constant or keyed on the PR rather than the ref. `proven-lock-gate.yml` is a stamped
+copy: it takes the trigger from the published template through the applier's rewrite (template at the commit that
+`PROVEN_SHA` names), never by hand. Their callees were read, not assumed: the pinned secret-scanner reusable checks out
+`pull_request.head.sha || github.sha` and scans fully on every event except a fast-pr pull request, and
+`actions/secret-scan-check/check.sh` refuses a range scan without a valid 40-hex base, so a queue run cannot scan
+nothing and pass (controls in `actions/secret-scan-check/test.sh`). Known gap, not closed here: `check.sh` applies its
+trusted-base configuration (the base tree's `.gitleaksignore` and extended config) only to `pull_request`, so a queue
+run scans with the queue commit's own; closing it needs a scanner change and a pin bump.
+
+The suite's own caller (`.github/workflows/ci-gate-caller.yml`) carries the same `merge_group` trigger as
+`templates/ci-gate-caller.yml`. `tests/ci-gate-merge-group.sh` fails if its `on:` triggers drift from the
+template's (the only documented difference is the `workflow_run` workflow list), and it evaluates both callers' `if:`
+expressions for a `merge_group` event: the `gate` job must run (a skipped required job reads as passing) and `gate-pr`
+must not.

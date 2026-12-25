@@ -11,4 +11,8 @@ fail=0
 [[ $(jq '.jobs|length' "${TMPDIR:-/tmp}/proven-smoke-plan.json") -gt 0 ]] || { echo "smoke: the plan holds no jobs"; fail=1; }
 "$GATE" integrity .github/workflows/proven-self.yml || fail=1
 "$GATE" bench-gate 1 --history 1 >/dev/null || fail=1
+# Dogfood pilot (docs/DOGFOOD-GUARD.adoc): this repository runs its own
+# guard, with its positive/negative controls, before any consumer pins it.
+bash tests/dogfood-guard-test.sh || fail=1
+bash scripts/dogfood-guard.sh . || fail=1
 (( fail == 0 )) && echo "ok - smoke: plan, integrity and bench gate all passed"; exit "$fail"

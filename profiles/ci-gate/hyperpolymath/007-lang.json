@@ -1,0 +1,1 @@
+{"checks":[{"job":"Grammar & Harvard guards","workflow":".github/workflows/ci.yml"},{"job":"scan / gitleaks","workflow":".github/workflows/secret-scanner.yml"}],"repository":"hyperpolymath/007-lang","schema_version":2}

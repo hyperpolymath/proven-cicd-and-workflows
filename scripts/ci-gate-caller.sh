@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 #
-# ci-gate-caller.sh — render and drift-check the CI/gate caller in a consumer checkout.
+# ci-gate-caller.sh — render and drift-check the CI / gate caller in a consumer checkout.
 #
 #   ci-gate-caller.sh render --suite DIR --suite-sha <40hex> --repo OWNER/NAME --checkout DIR
 #                            [--skip-consumer-checker] [--context CTX]
@@ -30,6 +30,8 @@
 #           pin-not-40hex         a suite pin that is not a lowercase 40-hex SHA
 #           pin-inconsistent      the caller's suite pins differ from each other
 #           pin-unknown-to-suite  the pinned SHA is not a commit in the suite clone
+#           context-refused       the gate at the pin accepts only "CI / gate" and the caller passes another name
+#                                 (render refuses the same combination before writing)
 #           caller-differs        the caller differs from the template AT ITS OWN PINNED SHA
 #           profile-missing       (only with --repo) no valid profile at the pinned SHA
 #           lock-entry-missing    actions.lock has no ci-gate.yml entry
@@ -61,7 +63,7 @@ mode=$1; shift
 [[ $mode == render || $mode == check ]] || usage
 suite='' sha='' repo='' checkout='' ctx='' ctx_given=0
 skip_checker=0
-DEFAULT_CTX="CI/gate"
+DEFAULT_CTX="CI / gate"
 # The commit-status context the caller publishes. Same guard as ci-gate.yml (1 to 128 characters, an
 # alphanumeric first, then [A-Za-z0-9._/-] with single interior spaces), so "CI/gate" and "CI / gate" pass.
 valid_ctx() { local c=$1; (( ${#c} >= 1 && ${#c} <= 128 )) && [[ $c =~ ^[A-Za-z0-9]([A-Za-z0-9._/-]|\ [A-Za-z0-9._/-]){0,127}$ ]]; }
@@ -89,6 +91,14 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 wf_dir="$checkout/.github/workflows"
 caller="$checkout/$CALLER_REL"
 lock="$checkout/$LOCK_REL"
+
+# True when the reusable AS IT WAS at $1 refuses every context but DEFAULT_CTX: a caller pinned there with another
+# name gets no verdict at all. Read from the pinned revision, so an older pin keeps its legacy name.
+pin_fixes_name() {
+  git -C "$suite" show "$1:.github/workflows/ci-gate.yml" > "$TMP/reusable.yml" 2>/dev/null || return 1
+  # shellcheck disable=SC2016  # the literal text of the guard, not an expansion
+  grep -qF '"$CONTEXT" == "CI / gate"' "$TMP/reusable.yml"
+}
 
 # Template as it was at $1, with the pin substituted, into $2. Returns non-zero when absent.
 render_template() {
@@ -188,6 +198,9 @@ if [[ $mode == render ]]; then
       *) die "template at $sha has no __CICD_SUITE_SHA__ placeholder" ;;
     esac
   }
+  if [[ ${ctx:-$DEFAULT_CTX} != "$DEFAULT_CTX" ]] && pin_fixes_name "$sha"; then
+    die "the gate at $sha accepts only '$DEFAULT_CTX', not '$ctx'; refusing to render a gate that would produce no verdict"
+  fi
   profile_ok "$sha" "$repo" "$TMP/profile.json" "${ctx:-$DEFAULT_CTX}" \
     || die "${PROFILE_AMBIGUOUS:+ambiguous profile for $repo at $sha: ${PROFILE_AMBIGUOUS}differ only in case; }profiles/ci-gate/$repo.json is missing or invalid at $sha; refusing to render a gate that would fail closed"
   [[ ! -f $lock ]] || lock_check_schema   # refuse an untested lock before anything is written
@@ -296,7 +309,7 @@ else
     flag pin-not-40hex "'${pins[0]}' is not a lowercase 40-hex SHA"
   else
     pin=${pins[0]}
-    # The context is a per-repository value (a repository whose ruleset spells it "CI / gate"): read it from the
+    # The context is a per-repository value (a legacy repository whose ruleset still spells it "CI/gate"): read it from the
     # caller itself, require ONE valid value, and compare against the template rendered with that value.
     cctx=$DEFAULT_CTX
     ctx_txt=$(sed -nE 's/^[[:space:]]*context:[[:space:]]*"([^"]*)"[[:space:]]*(#.*)?$/\1/p' "$caller" | sort -u) || die "cannot read $caller" 2
@@ -304,6 +317,9 @@ else
       if [[ $(wc -l <<<"$ctx_txt") -gt 1 ]]; then flag context-inconsistent "$CALLER_REL carries different contexts: $(tr '\n' '|' <<<"$ctx_txt")"
       elif ! valid_ctx "$ctx_txt"; then flag context-invalid "'$ctx_txt' is not a valid commit-status context"
       else cctx=$ctx_txt; fi
+    fi
+    if [[ $cctx != "$DEFAULT_CTX" ]] && pin_fixes_name "$pin"; then
+      flag context-refused "the gate at pin ${pin:0:12} accepts only '$DEFAULT_CTX', not '$cctx': it would produce no verdict"
     fi
     if render_template "$pin" "$TMP/expected.yml" "$cctx"; then
       cmp -s "$TMP/expected.yml" "$caller" || flag caller-differs "$CALLER_REL differs from templates/ci-gate-caller.yml at its own pin ${pin:0:12}"

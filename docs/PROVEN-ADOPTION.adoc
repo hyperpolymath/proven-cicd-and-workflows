@@ -193,9 +193,31 @@ used anywhere, per estate doctrine.
 
 Release 0.1.0: plan, ER-A8 integrity, proven lock gate, sweep 1 (unit, smoke,
 build, P2P) for rust, elixir, go, node, python, zig and shell, and the Six
-Sigma bench gate. Toolchains for deno, julia, gleam, idris2 and ocaml, and
+Sigma bench gate. Toolchains for deno, julia, gleam and ocaml, and
 sweeps 2 to 4, follow as releases; a repository that needs one before then
 declares it N/A with a reason, or a time-boxed waiver.
+
+=== Toolchains the category jobs install
+
+[cols="1,3",options="header"]
+|===
+|A job covering |gets
+|elixir |Erlang/OTP and Elixir (`otp_version`, default 27; `elixir_version`, default 1.18)
+|zig |Zig (`zig_version`, default 0.15.2)
+|idris2 |Idris2 (`idris2_version`, default 0.8.0), built by `scripts/proven-install-idris2.sh`
+|node with `bun.lock` |Bun (`bun_version`, default 1.4.5)
+|a command naming `just` |just
+|===
+
+Idris2 is built from source at the full commit SHA the script pins for the version; a version with no pinned
+commit is refused. The build installs `chezscheme` and `libgmp-dev` with apt and adds no action to the
+allow-list. It is not cached, so every job that covers Idris2 pays for it inside its 30 minute timeout.
+
+An `idris2` lane (a per-language command, `[categories.unit.idris2]`) passes only when the command exits 0 and
+prints at least one summary line `ptb: N passed, M failed`, every such line with N of at least 1 and M of 0
+(the `ptb_done` form of the estate test kit). A repo-wide command (`unit-all`) is judged as a whole, so its
+count can come from another language: give Idris2 its own command when its tests must be counted. The
+`build` category needs no count.
 
 == 6. Behaviour notes (rsr-template-repo findings)
 

@@ -188,7 +188,7 @@ read_failed() { # <rc of an API read> <what> — 2 is unavailable (pending), any
     if ((INCOMPLETE == 1)); then unavailable "$2" "$INCOMPLETE_DESC"; fi
     unavailable "$2"
   fi
-  die "$2"
+  die "$2${API_ERR:+: $API_ERR}"
 }
 
 publish_state() { # <state> <description> <what> — a verdict write; unavailable becomes pending, a refusal a failure
@@ -196,7 +196,7 @@ publish_state() { # <state> <description> <what> — a verdict write; unavailabl
   post "$1" "$2"; prc=$?
   ((prc == 0)) && return 0
   if ((prc == 2)); then unavailable "$3"; fi
-  die "$3"
+  die "$3${API_ERR:+: $API_ERR}"
 }
 
 # GitHub returns at most 1000 workflow runs for a head_sha query, and the check-run listing of a commit

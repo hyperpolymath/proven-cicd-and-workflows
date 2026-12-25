@@ -2,4 +2,4 @@
 package assurance-kernel
 version = 0.1.0
 sourcedir = "src"
-modules = Assurance.Cabal, Assurance.Verdict
+modules = Assurance.Cabal, Assurance.Verdict, Assurance.VerdictLaws, Assurance.Registry

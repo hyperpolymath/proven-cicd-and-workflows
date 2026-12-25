@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MPL-2.0
 # 0 = both scans passed; 1 = findings; 2 = no trustworthy verdict.
+# Env: SUBJECT GITLEAKS_BIN ESTATE_BASELINE SCAN_MODE (full|pr-range) [BASE_SHA HEAD_SHA for pr-range]
+#      GITHUB_EVENT_NAME: pull_request (PR_BASE PR_HEAD) and merge_group (MG_BASE MG_HEAD) take their rules from the
+#      trusted base; unresolvable base or head => exit 2.
 # Inputs are environment variables, never interpolated shell fragments.
 set -euo pipefail
 script_dir=$(cd "$(dirname "$0")" && pwd)
@@ -24,11 +27,24 @@ cleanup() {
 }
 trap cleanup EXIT
 scan_dir=$subject
-if [[ ${GITHUB_EVENT_NAME:-} == pull_request ]]; then
-    pr_base=${PR_BASE:-} pr_head=${PR_HEAD:-}
+# A pull request and a merge-queue commit are both UNMERGED code: the scanner's own rules (the ignore file and the
+# configuration it extends) must come from the trusted base, never from the commit under test, or that commit could
+# relax the scan that judges it. The trusted base is the pull request's base, or for a queue commit the merge group's
+# base (github.event.merge_group.base_sha). Any other event (push, schedule, dispatch) scans merged code with its own rules.
+trust_event=
+case ${GITHUB_EVENT_NAME:-} in
+    pull_request) trust_event=PR pr_base=${PR_BASE:-} pr_head=${PR_HEAD:-} ;;
+    merge_group) trust_event=queue pr_base=${MG_BASE:-} pr_head=${MG_HEAD:-} ;;
+esac
+if [[ -n $trust_event ]]; then
     [[ $pr_base =~ ^[0-9a-f]{40}$ && $pr_head =~ ^[0-9a-f]{40}$ && $head == "$pr_head" ]] \
-        || { echo 'invalid PR base/head or checkout does not match PR head' >&2; exit 2; }
-    git cat-file -e "$pr_base^{commit}" || exit 2
+        || { echo "invalid $trust_event base/head or checkout does not match the $trust_event head" >&2; exit 2; }
+    git cat-file -e "$pr_base^{commit}" || { echo "the trusted $trust_event base is not in the checkout" >&2; exit 2; }
+    # A queue commit is built on its base: a base that is not an ancestor is not a trustworthy root. (A pull request
+    # may legitimately be behind its base, so this is not asked of one.)
+    if [[ $trust_event == queue ]]; then
+        git merge-base --is-ancestor "$pr_base" "$head" || { echo 'the queue base is not an ancestor of the queue commit' >&2; exit 2; }
+    fi
     # Gitleaks also loads .gitleaksignore from the scan source automatically.
     # Refuse changed, untracked, or symlinked ignore files on PRs.
     if git cat-file -e "$pr_base:.gitleaksignore" 2>/dev/null; then

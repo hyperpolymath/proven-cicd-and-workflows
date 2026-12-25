@@ -1,0 +1,4 @@
+jobs:
+  gate:
+    with:
+      context: "CI/gate"

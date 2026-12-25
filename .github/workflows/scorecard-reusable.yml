@@ -22,6 +22,15 @@
 # PUBLISHING. Only the default branch publishes (OIDC) to the public Scorecard
 # dataset and badge. PR analysis never publishes unmerged results.
 #
+# MERGE QUEUE. A merge_group event has no pull_request payload. The `pull-request`
+# job (context `Run Scorecard PR`) runs for it too, on the queue commit, with the
+# same fail-closed steps as for a pull request: a required check must never
+# report skipped, which GitHub counts as passing, without having scanned. The
+# publishing `scorecard` job does not run on the queue (it is not the default
+# branch). The queue run keeps the evidence artefact but does not upload to code
+# scanning (a queue ref is ephemeral; alerts are tracked on the default branch and
+# on pull requests).
+#
 # CONTEXT NAMES. Callers keep the job id `scorecard`, so the contexts
 # `scorecard / Run Scorecard` and `scorecard / Run Scorecard PR` are unchanged.
 #
@@ -38,9 +47,9 @@ permissions:
 
 jobs:
   scorecard:
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
     name: Run Scorecard
-    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 15
     permissions:
       actions: read
@@ -187,7 +196,7 @@ jobs:
       - name: Upload SARIF to code scanning
         id: upload
         if: "!cancelled() && steps.select-sarif.outcome == 'success'"
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ steps.select-sarif.outputs.file }}
       - name: Upload results artifact
@@ -217,9 +226,9 @@ jobs:
           exit 1
 
   pull-request:
-    if: github.event_name == 'pull_request'
+    if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
     name: Run Scorecard PR
-    runs-on: ${{ ((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -232,7 +241,15 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Verify the queue commit under test
+        if: github.event_name == 'merge_group'
+        env:
+          EXPECTED: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$EXPECTED" ]] \
+            || { echo "::error::the checkout is not the merge group's head commit ('${EXPECTED:-<empty>}'); NO SCAN WAS PERFORMED."; exit 2; }
       - name: Resolve the suite repository and commit this caller pins
         id: suite
         env:
@@ -404,8 +421,8 @@ jobs:
           fi
       - name: Upload SARIF to code scanning
         id: upload
-        if: "!cancelled() && steps.select-sarif.outcome == 'success'"
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        if: "!cancelled() && steps.select-sarif.outcome == 'success' && github.event_name != 'merge_group'"
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: ${{ steps.select-sarif.outputs.file }}
       - name: Retain scan evidence

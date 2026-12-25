@@ -40,6 +40,10 @@ on:
         description: OTP version when a mix project is detected
         type: string
         default: "27"
+      idris2_version:
+        description: Idris2 version built from a pinned commit when a job covers Idris2
+        type: string
+        default: "0.8.0"
       bun_version:
         description: Bun version installed (npm install -g) when a node project has a bun.lock
         type: string
@@ -215,7 +219,12 @@ jobs:
         if: contains(matrix.langs, 'zig')
         with:
           version: ${{ inputs.zig_version }}
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - name: Install Idris2 from its pinned commit
+        if: contains(matrix.langs, 'idris2')
+        env:
+          IDRIS2_VERSION: ${{ inputs.idris2_version }}
+        run: bash "$SUITE/scripts/proven-install-idris2.sh" "$IDRIS2_VERSION"
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         if: contains(matrix.command, 'just')
         with:
           tool: just

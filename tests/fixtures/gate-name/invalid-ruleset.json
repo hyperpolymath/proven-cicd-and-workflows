@@ -1,0 +1,1 @@
+{"name":"Immutable-Tags","rules":[{"parameters":{"required_status_checks":[{"context":"CI/gate"},{"context":"CI / gate"}]},"type":"required_status_checks"}]}

@@ -18,6 +18,14 @@ on:
   # included by owner decision: where the repository hands forks read-only
   # tokens, that run cannot get security-events: write and fails at startup.
   pull_request:
+  # merge_group runs `Run Scorecard PR` on the queue commit (it never publishes).
+  # KNOWN LIMIT: the pinned ossf/scorecard-action refuses events that are neither
+  # a pull request nor a default-branch ref ("Only the default branch ... is
+  # supported"), so a queue run FAILS CLOSED until the reusable gains a CLI-mode
+  # scan for queue events. Do not make `scorecard / Run Scorecard PR` a required
+  # check of a repository that uses a merge queue until then.
+  merge_group:
+    types: [checks_requested]
   push:
     branches: [main]
   schedule:
