@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: MPL-2.0
+# CI gate thin caller — template copied from stuff-of-awe/awesome-idris2 main.
+# Maintainer: place at .github/workflows/ci-gate.yml, add actions.lock entry,
+# ensure a matching profile exists in hyperpolymath/proven-cicd-and-workflows
+# profiles/ci-gate/<owner>/<repo>.json listing ONLY jobs that actually report.
+name: CI gate
+on:
+  pull_request:
+  workflow_run:
+    workflows: ["**", "!CI gate"]
+    types: [completed, in_progress]
+  schedule:
+    - cron: "7,22,37,52 * * * *"
+  workflow_dispatch: {}
+permissions: {}
+jobs:
+  gate:
+    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1))) && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))
+    permissions: {statuses: write, actions: read, contents: read, pull-requests: read, checks: read}
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@ee4a554d72e1b05e1a9cc11d8dddcc63103a4eb6
+    with: {context: "CI / gate"}
+  gate-pr:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]'
+    permissions: {statuses: write, actions: read, contents: read, pull-requests: read, checks: read}
+    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@ee4a554d72e1b05e1a9cc11d8dddcc63103a4eb6
+    with: {context: "CI / gate"}

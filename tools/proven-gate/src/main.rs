@@ -3,6 +3,7 @@
 //!
 //!   proven-gate detect REPO_DIR [--today YYYY-MM-DD] [--categories a,b]
 //!   proven-gate integrity CALLER_WORKFLOW_PATH      (root: $PROVEN_ROOT or cwd)
+//!   proven-gate bench-compare --base v,.. --head v,.. [--ok-upper 1.10 --bad-lower 1.25 --seed N]
 //!   proven-gate bench-gate CURRENT [--history v1,v2] [--higher-is-better] [--baselining]
 //!   proven-gate census REPO_DIR... [--today YYYY-MM-DD] [--json] [--strict]   (advisory taxonomy census)
 //!
@@ -24,6 +25,7 @@ fn main() {
         Some("detect") => detect::run(&args[1..]),
         Some("integrity") => integrity::run(&args[1..]),
         Some("bench-gate") => bench::run(&args[1..]),
+        Some("bench-compare") => bench::run_compare(&args[1..]),
         Some("census") => census::run(&args[1..]),
         _ => {
             eprintln!("usage: proven-gate (detect REPO_DIR | integrity CALLER_PATH | bench-gate CURRENT)");

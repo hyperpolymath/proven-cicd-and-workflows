@@ -89,11 +89,50 @@ new verdicts. Require review, independent provenance validation, timeout and
 failure testing, rollback and measured performance before any promotion.
 No blanket rollout or automatic merge follows from this ADR.
 
+== Declared checks (2026-12-23)
+
+`decide` judges the observations it is given. An observation has no name, so a
+check that produced nothing leaves no trace, and losing a failing observation
+turns `Blocked` into `Passed`. Today only the GitHub bridge guards against this,
+in unproved `jq` (`missing_job`).
+
+`Assurance.Registry` moves that step into the proved model. `judge` takes the
+declared checks and the receipts, builds exactly one observation per declared
+check, and applies the unchanged `decide`. It proves, for every registry size:
+
+* a declared, applicable check with no receipt, or with two, cannot pass;
+* success over zero items is not credited;
+* success is not credited unless a planted fault was seen to fail the check;
+* losing the only receipt for a check never turns `Blocked` into `Passed`.
+
+Obligation and applicability come from the registry, so a receipt cannot declare
+itself advisory. The last property needs one receipt per name: a retry that
+reuses a name can still lose its red receipt (`retryLoss`), so each attempt needs
+its own entry, written before it runs. An advisory entry is held to the same
+standard of evidence: an uncredited success blocks, where a verified advisory
+failure does not.
+
+Not proved, and still trusted: that the registry lists every check that matters,
+that receipts are honest, and equality on whatever type is used for names.
+
+`registry-judge` makes `judge` usable from a workflow. A verdict job passes it a
+registry of job ids, its own `needs` context and the commit. How each job ended
+is read from `needs.<job>.result`, which GitHub writes, so a job switched off
+with `if: false` is `Skipped` and blocks. The job's outputs supply only `items`,
+`control` and `revision`. A job that reports but is not declared also blocks,
+which catches a line lost from the registry. The reader (`Assurance.Needs`) is
+total but no theorem covers it; `tests/registry-judge.sh` exercises it.
+
+It cannot vouch for the verdict job itself. If that job is switched off, GitHub
+reports it as skipped, which counts as passing.
+
 == Open assurance obligations
 
 * Real compiler and deliberate-negative-control CI receipt on the PR head.
 * General proof covering arbitrary requirement lists and contradictions.
-* Policy requirement-set integrity and externally checked exemptions.
+* Policy requirement-set integrity (a declared check can no longer go missing
+  unnoticed in the model; that the declaration is complete is still open) and
+  externally checked exemptions.
 * Revision, signature, execution, cancellation and revocation ingestion.
 * Stable, neutral interchange version handshake with Proven-Tests.
 * Read-only real GitHub adapter and two bounded canary receipts.

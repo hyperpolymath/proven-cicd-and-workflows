@@ -4,6 +4,8 @@
 name: Assurance kernel (Idris2 canary)
 
 on:
+  merge_group:
+    types: [checks_requested]
   pull_request:
     paths:
       - "src/Assurance/**"
@@ -16,6 +18,10 @@ on:
       - "tests/assurance-kernel.sh"
       - "src/Proven/**"
       - "proven-lock.ipkg"
+      - "registry-judge.ipkg"
+      - "scripts/build-registry-judge.sh"
+      - "tests/registry-judge.sh"
+      - "dist/registry-judge/**"
       - "scripts/extract-lock-facts.sh"
       - "tests/proven-lock.sh"
       - "tests/proven-lock-proofs.sh"
@@ -43,7 +49,7 @@ concurrency:
 jobs:
   typecheck:
     name: Compiler proofs and contradictory-proof control
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -94,6 +100,8 @@ jobs:
           echo "$HOME/.idris2/bin" >> "$GITHUB_PATH"
       - name: Compile model and reject contradictory proof
         run: bash tests/assurance-kernel.sh
+      - name: Declared-check judge (shipped C is the source above; its gcc build passes the fixture corpus)
+        run: bash tests/registry-judge.sh --require-idris
       - name: Lock kernel proofs and counterfeit-certificate controls
         run: bash tests/proven-lock-proofs.sh
       - name: Lock kernel fixture corpus and this repository's own lock

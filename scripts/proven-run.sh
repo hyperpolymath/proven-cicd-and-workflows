@@ -52,8 +52,14 @@ case $lang in
   go)     grep -E '^(ok|PASS)' "$out" | grep -v 'no tests to run' >/dev/null && ran=yes || ran=no ;;
   python) grep -qE '[1-9][0-9]* passed' "$out" && ran=yes || ran=no ;;
   node)   grep -qE '(tests? |pass |# pass )[1-9][0-9]*|[1-9][0-9]* (passing|passed|pass)' "$out" && ran=yes || ran=no ;;
+  idris2) # the summary line of proven's test kit (tests/kit/lib/ptb.sh, ptb_done): "ptb: N passed, M failed".
+          # At least one such line, and every one with N >= 1 and M = 0. Compiler output is not a count.
+          awk '/^ptb:/ { if ($0 ~ /^ptb: [1-9][0-9]* passed, 0 failed$/) good++; else bad++ } END { exit !(good && !bad) }' "$out" && ran=yes || ran=no ;;
   *) ;;
 esac
+if [[ $ran == no && $lang == idris2 ]]; then
+  echo "::error::proven $cat/$lang: the command exited 0 but printed no clean 'ptb: N passed, 0 failed' summary with N >= 1; that is not a pass"; exit 1
+fi
 if [[ $ran == no ]]; then
   echo "::error::proven $cat/$lang: the command passed but ran zero tests; that is not a pass"; exit 1
 fi

@@ -1,5 +1,5 @@
 name: 'Zig UnifiedApiAdapter Check'
-description: 'Checks that Zig FFI implementations adhere to the unified-api-adapter and are pure.'
+description: 'Checks selected Zig sources for direct filesystem and I/O namespace use.'
 inputs:
   paths:
     description: 'Newline-separated tracked FFI source directories/files, including their local import closure. Empty retains the repository-wide Zig scan.'

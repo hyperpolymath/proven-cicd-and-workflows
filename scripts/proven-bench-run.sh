@@ -3,12 +3,19 @@
 # proven-bench-run.sh: measure one [bench.NAME] target (the MEDIAN of N >= 5 timed runs after one warm-up),
 # classify it against the mean of the last 10 main runs with a tolerance that widens with the baseline noise
 # (proven-gate bench-gate: max(20%, 3 x spread); Six Sigma, TESTING-TAXONOMY Part IV), record it.
-# Env: BENCH_NAME BENCH_COMMAND BENCH_METRIC LOWER_IS_BETTER BASELINING BENCH_RUNS (5..25, default 5)
+# MODE: BENCH_MODE=relative (the default) delegates to proven-bench-relative.sh (paired base-vs-head in one job).
+# This file's stored-baseline logic runs ONLY with the explicit opt-in BENCH_MODE=absolute, and says so in its output.
+# Env: BENCH_MODE BENCH_NAME BENCH_COMMAND BENCH_METRIC LOWER_IS_BETTER BASELINING BENCH_RUNS (5..25, default 5)
 #      GH_TOKEN GITHUB_REPOSITORY RUNNER_TEMP PR_LABELS (JSON array, may be null)
 # Metric "seconds" times the command; any other metric reads the last stdout line as a number.
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 name=${BENCH_NAME:?} tmp=${RUNNER_TEMP:-/tmp}
+case ${BENCH_MODE:-relative} in
+  relative) exec bash "$here/proven-bench-relative.sh" ;;
+  absolute) echo "::warning::bench $name: ABSOLUTE mode (explicit opt-in): compared against stored baselines from other runners; it can be stale or machine-dependent" ;;
+  *) echo "::error::bench $name: BENCH_MODE must be 'relative' or 'absolute', got '${BENCH_MODE}'"; exit 1 ;;
+esac
 out="$tmp/bench-$name.json"
 # One warm-up run (discarded; it must succeed) and N timed runs; the value is their MEDIAN. A single run on a
 # shared runner swings by more than the gate's band (rsr-template main: +0.12% and +21.41% on unrelated commits),
@@ -46,7 +53,7 @@ elif [[ -n ${GH_TOKEN:-} ]]; then
   for id in $list; do
     d=$(mktemp -d)
     if gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip" > "$d/a.zip" 2>/dev/null && unzip -qo "$d/a.zip" -d "$d"; then
-      v=$(jq -r '.value // empty' "$d"/*.json 2>/dev/null | head -n1); [[ -n $v ]] && hist+="${hist:+,}$v"
+      v=$(jq -r 'select(.mode != "relative") | .value // empty' "$d"/*.json 2>/dev/null | head -n1); [[ -n $v ]] && hist+="${hist:+,}$v"
     fi
   done
 fi

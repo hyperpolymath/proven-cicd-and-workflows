@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MPL-2.0
 # Copyright (c) 2026 Jonathan D.A. Jewell (hyperpolymath) <j.d.a.jewell@open.ac.uk>
 #
-# ci-gate.yml — the interim `CI/gate`, as a reusable workflow. See docs/CI-GATE.adoc.
+# ci-gate.yml — the interim `CI / gate`, as a reusable workflow. See docs/CI-GATE.adoc.
 #
-# It publishes ONE commit status (context = `inputs.context`, default `CI/gate`) on the head
+# It publishes ONE commit status (context = `inputs.context`, default `CI / gate`) on the head
 # commit of the workflow run that triggered it. The verdict is a pure script
 # (scripts/ci-gate-verdict.sh) over the required-check list for the calling repository
 # (profiles/ci-gate/<owner>/<repo>.json) and the Actions jobs (latest attempt) of that commit's workflow runs.
@@ -68,19 +68,19 @@ on:
         description: The commit-status context to publish (the one swappable name)
         type: string
         required: false
-        default: CI/gate
+        default: "CI / gate"
       timeout_minutes:
         description: How long a missing or running required check may keep the gate pending
         type: number
         required: false
         default: 180
       wait_minutes:
-        description: pull_request only. Maximum 50 minutes (reserves 10 minutes of the job timeout). How long to keep polling while a required check has not reported or a run is still active, before failing. Ignored on every other event.
+        description: pull_request and merge_group. Maximum 50 minutes (reserves 10 minutes of the job timeout). How long to keep polling while a required check has not reported or a run is still active, before failing. Ignored on every other event.
         type: number
         required: false
         default: 30
       poll_seconds:
-        description: pull_request only. Seconds between polls.
+        description: pull_request and merge_group. Seconds between polls.
         type: number
         required: false
         default: 20
@@ -100,10 +100,10 @@ defaults:
 jobs:
   gate:
     name: CI gate
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 60
     concurrency:
-      group: ci-gate|${{ github.repository }}|${{ inputs.context }}|${{ github.event_name == 'pull_request' && 'pr' || 'run' }}|${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.run_id }}
+      group: ci-gate|${{ github.repository }}|${{ inputs.context }}|${{ github.event_name == 'pull_request' && 'pr' || 'run' }}|${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.run_id }}
       cancel-in-progress: true
     permissions:
       statuses: write
@@ -116,7 +116,13 @@ jobs:
       EVENT_NAME: ${{ github.event_name }}
       # A re-run start (workflow_run `in_progress`): the gate only writes a pending and evaluates nothing.
       RERUN_ONLY: ${{ github.event_name == 'workflow_run' && github.event.action == 'in_progress' }}
-      HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha }}
+      HEAD_SHA: ${{ github.event.workflow_run.head_sha || github.event.pull_request.head.sha || github.event.merge_group.head_sha }}
+      EVENT_SHA: ${{ github.sha }}
+      QUEUE_ACTION: ${{ github.event.action }}
+      QUEUE_HEAD_REF: ${{ github.event.merge_group.head_ref }}
+      QUEUE_BASE_REF: ${{ github.event.merge_group.base_ref }}
+      DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
       REPO: ${{ github.repository }}
       CONTEXT: ${{ inputs.context }}
       TIMEOUT_MINUTES: ${{ inputs.timeout_minutes }}
@@ -127,16 +133,21 @@ jobs:
       SERVER_URL: ${{ github.server_url }}
       RUN_ID: ${{ github.run_id }}
     steps:
-      - name: Refuse anything but a workflow_run, schedule or workflow_dispatch event
+      - name: Refuse anything but a workflow_run, pull_request, merge_group, schedule or workflow_dispatch event
         run: |
           set -euo pipefail
           case "$EVENT_NAME" in
-            workflow_run | pull_request | schedule | workflow_dispatch) ;;
-            *) echo "::error::ci-gate runs only on workflow_run, pull_request, schedule and workflow_dispatch (got '$EVENT_NAME'); NO VERDICT WAS PRODUCED"; exit 1 ;;
+            workflow_run | pull_request | merge_group | schedule | workflow_dispatch) ;;
+            *) echo "::error::ci-gate runs only on workflow_run, pull_request, merge_group, schedule and workflow_dispatch (got '$EVENT_NAME'); NO VERDICT WAS PRODUCED"; exit 1 ;;
           esac
-          if [[ "$EVENT_NAME" == workflow_run || "$EVENT_NAME" == pull_request ]]; then
+          if [[ "$EVENT_NAME" == workflow_run || "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
             [[ "$HEAD_SHA" =~ ^[0-9a-f]{40}$ ]] \
               || { echo "::error::workflow_run head sha is not a 40-hex commit; NO VERDICT WAS PRODUCED"; exit 1; }
+          fi
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            [[ "$QUEUE_ACTION" == checks_requested && "$HEAD_SHA" == "$EVENT_SHA" && "$QUEUE_HEAD_REF" == refs/heads/gh-readonly-queue/*
+               && -n "$DEFAULT_BRANCH" && "$QUEUE_BASE_REF" == "refs/heads/$DEFAULT_BRANCH" ]] \
+              || { echo "::error::merge-group identity is not bound to this repository's default-branch queue; NO VERDICT WAS PRODUCED"; exit 1; }
           fi
           [[ "$REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${REPO#*/}" != . && "${REPO#*/}" != .. ]] \
             || { echo "::error::repository name is not an owner/name coordinate"; exit 1; }
@@ -154,7 +165,7 @@ jobs:
           [[ "$QUIET_SECONDS" =~ ^[0-9]+$ && ${#QUIET_SECONDS} -le 3 ]] && ((10#$QUIET_SECONDS <= 120)) \
             || { echo "::error::quiet_seconds must be an integer from 0 to 120"; exit 1; }
           # Reserve ten minutes of the 60-minute job for setup and final publication.
-          if [[ "$EVENT_NAME" == pull_request ]]; then
+          if [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
             [[ ${#WAIT_MINUTES} -le 2 ]] && ((10#$WAIT_MINUTES <= 50)) \
               || { echo "::error::wait_minutes must be at most 50 to fit the job timeout"; exit 1; }
           fi
@@ -375,7 +386,9 @@ jobs:
             echo '[]' > "$acc"
             while :; do
               api_request GET "$path&page=$page" || { rc=$?; rm -f "$acc"; return "$rc"; }
-              jq -e "$sel | type == \"array\"" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
+              # -s and length == 1, not -e alone: jq 1.6 exits 0 for -e on EMPTY input (1.7+ exits 4), so an empty or
+              # whitespace-only 2xx body would otherwise count as a valid, empty page and the list as complete.
+              jq -es "length == 1 and (.[0] | ($sel | type == \"array\"))" "$API_BODY" > /dev/null 2>&1 || { rm -f "$acc"; return 1; }
               jq -cs ".[0] + (.[1] | $sel)" "$acc" "$API_BODY" > "$acc.n" && mv "$acc.n" "$acc" || { rm -f "$acc"; return 1; }
               if ((page == 1)); then
                 # shellcheck disable=SC2034
@@ -501,15 +514,16 @@ jobs:
           else
             echo "::notice::could not git-fetch $WF_REPO@$WF_SHA; reading the suite through the contents API"
           fi
-          fetch() { # <path in the suite> -> same path under $suite; refuses an empty file
+          fetch() { # <path in the suite> [<destination under $suite>] [quiet] -> the file under $suite; refuses an empty file
+            local dst=${2:-$1} quiet=${3:-}
             if [[ "$via" == git ]]; then
-              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$1" 2>/dev/null \
-                || { echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
+              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$dst" 2>/dev/null \
+                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
             else
-              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$1" \
-                || { echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
+              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$dst" 2>/dev/null \
+                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
             fi
-            [[ -s "$suite/$1" ]] || { echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; return 1; }
+            [[ -s "$suite/$dst" ]] || { [[ -n $quiet ]] || echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; return 1; }
           }
           fetch scripts/ci-gate-verdict.sh
           fetch scripts/validate-ci-gate-profile.sh
@@ -518,13 +532,41 @@ jobs:
           fetch scripts/ci-gate-base-evidence.sh
           fetch scripts/ci-gate-tamper-guard.sh
           fetch scripts/ci-gate-tamper-status.sh
+          fetch scripts/ci-gate-handoff.sh
           fetch profiles/ci-gate/validate.jq
           fetch profiles/ci-gate/select-runs.jq
           fetch profiles/ci-gate/join-checks.jq
           fetch profiles/ci-gate/signature.jq
           mkdir -p "$suite/profiles/ci-gate/${REPO%%/*}"
-          fetch "profiles/ci-gate/$REPO.json" \
-            || { echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1; }
+          # GitHub owner and repository names are case-insensitive, and a rename can change their case
+          # (Enaction-Engine / enaction-engine), so the profile file's case may differ from github.repository.
+          # The exact-case path is tried first (no extra request). Only when it is missing is the profile
+          # directory listed ONCE (the git tree of the pinned commit: a local read on the git route, one
+          # `git/trees` call on the API route) and compared in lowercase: exactly one match is read, none
+          # fails closed with the usual message, two or more fail closed as ambiguous. Either way the file
+          # lands at profiles/ci-gate/$REPO.json under the caller's own case, where every later step reads it.
+          profile_dst="profiles/ci-gate/$REPO.json"   # always the caller's own case: every later step reads it from here
+          profile_list() { # blob paths under profiles/ci-gate/, relative to it; nonzero when the listing is unavailable or truncated
+            if [[ "$via" == git ]]; then
+              git -C "$src" ls-tree -r --name-only "$WF_SHA" -- profiles/ci-gate/ | sed 's#^profiles/ci-gate/##'
+            else
+              gh api "repos/$WF_REPO/git/trees/$WF_SHA:profiles/ci-gate?recursive=1" \
+                --jq 'if .truncated then error("tree listing truncated") else .tree[] | select(.type == "blob") | .path end'
+            fi
+          }
+          profile_path="profiles/ci-gate/$REPO.json"
+          if ! fetch "$profile_path" "$profile_dst" quiet; then
+            rm -f "$suite/$profile_dst"
+            listing=$(profile_list) || { echo "::error::could not list profiles/ci-gate at $WF_REPO@$WF_SHA; the gate fails closed without a profile for $REPO."; exit 1; }
+            matches=$(LC_ALL=C awk -v want="${REPO,,}.json" 'tolower($0) == want' <<<"$listing")
+            case $(grep -c . <<<"$matches") in
+              0) echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1 ;;
+              1) profile_path="profiles/ci-gate/$matches"
+                 fetch "$profile_path" "$profile_dst" || { echo "::error::could not read $profile_path from $WF_REPO@$WF_SHA"; exit 1; }
+                 echo "::notice::profile for $REPO matched $profile_path case-insensitively" ;;
+              *) echo "::error::ambiguous profile for $REPO at $WF_REPO@$WF_SHA: $(tr '\n' ' ' <<<"$matches")differ only in case; keep exactly one. The gate fails closed."; exit 1 ;;
+            esac
+          fi
           echo "suite=$suite" >> "$GITHUB_ENV"
           echo "Profile for $REPO read from $WF_REPO@$WF_SHA (via $via)"
       - name: Validate the profile
@@ -536,35 +578,34 @@ jobs:
         env:
           WF_REPO: ${{ job.workflow_repository }}
           WF_SHA: ${{ job.workflow_sha }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          CALLER_REF: ${{ github.workflow_ref }}
         # All of the reading, the settle guard and the publishing is scripts/ci-gate-publish.sh
         # (fetched from the suite above), so a stub `gh` can test it offline. On schedule and
         # workflow_dispatch scripts/ci-gate-sweep.sh runs that same publisher once per open pull
         # request head and the default branch head. The workflow only hands them values through env.
+        # The gate tamper guard is part of that publisher's verdict (no separate status or step): it judges the
+        # open pull requests headed by the commit, and the pull_request job's own pull request (PR_NUMBER), and
+        # turns a success or pending into failure for an unapproved gate-file change.
+        # AGENTS MUST NEVER APPLY THE APPROVAL LABEL (docs/CI-GATE.adoc, "Tamper guard").
         run: |
           set -euo pipefail
           if [[ "$EVENT_NAME" == workflow_run ]]; then
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=0 bash "$suite/scripts/ci-gate-publish.sh"
-          elif [[ "$EVENT_NAME" == pull_request ]]; then
-            # pull_request path: one evaluation, so wait (bounded) for the required checks to report.
-            SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=$((WAIT_MINUTES * 60)) \
+          elif [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
+            # pull_request or merge_group path: wait (bounded) for the required checks to report. When the default branch already
+            # has the event-driven evaluator (workflow_run completed + the sweep), a wait that runs out while runs are
+            # merely still ACTIVE hands over as `pending` instead of failing: slow is not red. HANDOFF=0 (bootstrap,
+            # or any doubt) keeps `gave up after N min`. The decision reads the DEFAULT BRANCH, never the pull request, and
+            # requires the CI/gate STATUS to be a required check there (else the job's green could merge before the verdict).
+            HANDOFF=$(REPO="$REPO" DEFAULT_BRANCH="$DEFAULT_BRANCH" CALLER_REF="$CALLER_REF" CONTEXT="$CONTEXT" bash "$suite/scripts/ci-gate-handoff.sh") || HANDOFF=0
+            [[ $EVENT_NAME != merge_group ]] || HANDOFF=0
+            [[ $HANDOFF == 1 ]] || HANDOFF=0   # anything but an explicit 1 keeps the bounded wait (red, never a silent green)
+            SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=$((WAIT_MINUTES * 60)) HANDOFF="$HANDOFF" \
               bash "$suite/scripts/ci-gate-publish.sh"
           else
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-sweep" bash "$suite/scripts/ci-gate-sweep.sh"
           fi
-      - name: Publish the gate tamper guard status (default-branch evaluators only)
-        # The tamper guard used to run from a pull_request_target caller, which an Actions event policy
-        # blocks (and GitHub blocks by default in public repositories from 2 Dec 2026). It now runs here,
-        # from the default branch: on workflow_run `completed` for every open pull request whose head is the
-        # run's head SHA, forks included (the publisher lists the open pull requests itself; PR_NUMBERS is
-        # deliberately NOT set, because workflow_run.pull_requests names same-repository pull requests only
-        # and would hide an unapproved fork pull request sharing the head), and in the sweep for every open
-        # pull request head. Never on the pull_request job, which a pull request can edit. It publishes
-        # `CI/gate-tamper-guard` and does not change the CI/gate verdict.
-        # AGENTS MUST NEVER APPLY THE APPROVAL LABEL.
-        if: ${{ !cancelled() && github.event_name == 'workflow_run' && github.event.action == 'completed' }}
-        run: |
-          set -euo pipefail
-          SUITE="$suite" bash "$suite/scripts/ci-gate-tamper-status.sh"
       - name: Publish a failure status when no verdict could be produced
         # Never after an unavailable API (output `unavailable`, from the early step or the publisher): that
         # is pending or "pending not confirmed", and a failure written here would be the false red.
@@ -572,7 +613,11 @@ jobs:
         run: |
           set -uo pipefail
           ctx_re='^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$'
-          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] || exit 0
+          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request || $EVENT_NAME == merge_group ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] || exit 0
+          if [[ "$EVENT_NAME" == merge_group ]]; then
+            [[ "$QUEUE_ACTION" == checks_requested && "$HEAD_SHA" == "$EVENT_SHA" && "$QUEUE_HEAD_REF" == refs/heads/gh-readonly-queue/*
+               && -n "$DEFAULT_BRANCH" && "$QUEUE_BASE_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
+          fi
           [[ -f ${CI_GATE_STATUS_LIB:-} ]] || { echo "::warning::the status writer was not written; no failure status"; exit 0; }
           # shellcheck source=/dev/null
           source "$CI_GATE_STATUS_LIB"

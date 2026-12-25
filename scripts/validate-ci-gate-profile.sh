@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # Structural check of a CI/gate profile (profiles/ci-gate/<owner>/<repo>.json).
 # Usage: validate-ci-gate-profile.sh PROFILE.json OWNER/REPO [CONTEXT]
+# OWNER/REPO is compared to the profile's "repository" case-insensitively (GitHub names are); nothing else is.
 # Exit 0 = structurally valid for that repository; 1 = invalid; 2 = usage/tool error.
 # Fail-closed: there is no "valid because absent" path. It checks structure only; it does
 # not say the listed checks exist, and it authenticates nothing.

@@ -15,7 +15,7 @@ no() { bad=$((bad + 1)); echo "FAIL $*"; }
 # run <name> <metric> <command> <history> [runs]; sets RC OUT REC (the recorded json)
 run() {
   rm -f "$work/bench-$1.json"
-  OUT=$(env -u GH_TOKEN -u GITHUB_EVENT_NAME PROVEN_GATE="$gate" RUNNER_TEMP="$work" BENCH_NAME="$1" BENCH_METRIC="$2" BENCH_COMMAND="$3" \
+  OUT=$(env -u GH_TOKEN -u GITHUB_EVENT_NAME BENCH_MODE=absolute PROVEN_GATE="$gate" RUNNER_TEMP="$work" BENCH_NAME="$1" BENCH_METRIC="$2" BENCH_COMMAND="$3" \
         BENCH_HISTORY_OVERRIDE="$4" ${5:+BENCH_RUNS=$5} bash "$root/scripts/proven-bench-run.sh" 2>&1); RC=$?
   REC=$(cat "$work/bench-$1.json" 2>/dev/null || echo '{}')
 }

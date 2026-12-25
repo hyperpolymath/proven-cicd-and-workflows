@@ -149,6 +149,113 @@ pub fn run(args: &[String]) -> i32 {
     rc
 }
 
+
+// ---------------------------------------------------------------------------------------------------------
+// Relative (paired) mode: `proven-gate bench-compare`. Base and head were measured alternately in ONE job, so
+// the per-round ratio head/base cancels runner drift. Verdict from the median ratio and a 95% bootstrap CI of
+// that median (fixed seed: same inputs, same verdict). OK: upper <= ok_upper. Unacceptable: lower > bad_lower.
+// Otherwise Inconclusive (exit 4): the caller reruns with more rounds and, if still inconclusive, warns.
+// ---------------------------------------------------------------------------------------------------------
+
+/// Default thresholds (documented in docs/PROVEN-ADOPTION.adoc): OK at CI upper <= 1.10, Unacceptable at CI lower > 1.25.
+pub const DEFAULT_OK_UPPER: f64 = 1.10;
+pub const DEFAULT_BAD_LOWER: f64 = 1.25;
+pub const DEFAULT_SEED: u64 = 0x5EED_B3C4;
+pub const DEFAULT_BOOT: usize = 2000;
+
+/// splitmix64: tiny, dependency-free, fully deterministic.
+struct Rng(u64);
+impl Rng {
+    fn next(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        z ^ (z >> 31)
+    }
+    fn below(&mut self, n: usize) -> usize {
+        (self.next() % n as u64) as usize
+    }
+}
+
+pub fn median(v: &[f64]) -> f64 {
+    let mut s = v.to_vec();
+    s.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let n = s.len();
+    if n % 2 == 1 { s[n / 2] } else { (s[n / 2 - 1] + s[n / 2]) / 2.0 }
+}
+
+/// 95% percentile-bootstrap CI of the median of `ratios`.
+pub fn bootstrap_median_ci(ratios: &[f64], boots: usize, seed: u64) -> (f64, f64) {
+    let n = ratios.len();
+    let mut rng = Rng(seed);
+    let mut meds: Vec<f64> = (0..boots)
+        .map(|_| {
+            let d: Vec<f64> = (0..n).map(|_| ratios[rng.below(n)]).collect();
+            median(&d)
+        })
+        .collect();
+    meds.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let lo = meds[((boots as f64) * 0.025).floor() as usize];
+    let hi = meds[(((boots as f64) * 0.975).ceil() as usize).min(boots - 1)];
+    (lo, hi)
+}
+
+/// (class, exit) from the CI of the head/base median ratio.
+pub fn classify_ratio(lo: f64, hi: f64, ok_upper: f64, bad_lower: f64) -> (&'static str, i32) {
+    if lo > bad_lower { ("Unacceptable", 1) } else if hi <= ok_upper { ("OK", 0) } else { ("Inconclusive", 4) }
+}
+
+fn parse_list(s: &str, what: &str) -> Result<Vec<f64>, String> {
+    s.split(',').filter(|x| !x.trim().is_empty())
+        .map(|x| x.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+            .ok_or_else(|| format!("{what} value is not a positive number: {x}")))
+        .collect()
+}
+
+pub fn run_compare(args: &[String]) -> i32 {
+    let (mut base, mut head) = (String::new(), String::new());
+    let (mut ok_upper, mut bad_lower, mut seed, mut boots) = (DEFAULT_OK_UPPER, DEFAULT_BAD_LOWER, DEFAULT_SEED, DEFAULT_BOOT);
+    let mut higher = false;
+    let mut i = 0;
+    let fail = |m: String| { eprintln!("proven-gate bench-compare: {m}"); 2 };
+    while i < args.len() {
+        let val = |i: usize| args.get(i + 1).cloned().ok_or(format!("{} needs a value", args[i]));
+        let r: Result<(), String> = (|| {
+            match args[i].as_str() {
+                "--base" => { base = val(i)?; i += 1 }
+                "--head" => { head = val(i)?; i += 1 }
+                "--ok-upper" => { ok_upper = val(i)?.parse().map_err(|_| "bad --ok-upper")?; i += 1 }
+                "--bad-lower" => { bad_lower = val(i)?.parse().map_err(|_| "bad --bad-lower")?; i += 1 }
+                "--seed" => { seed = val(i)?.parse().map_err(|_| "bad --seed")?; i += 1 }
+                "--boots" => { boots = val(i)?.parse().map_err(|_| "bad --boots")?; i += 1 }
+                "--higher-is-better" => higher = true,
+                o => return Err(format!("unknown argument {o}")),
+            }
+            Ok(())
+        })();
+        if let Err(e) = r { return fail(e); }
+        i += 1;
+    }
+    let (b, h) = match (parse_list(&base, "base"), parse_list(&head, "head")) {
+        (Ok(b), Ok(h)) => (b, h),
+        (Err(e), _) | (_, Err(e)) => return fail(e),
+    };
+    if b.len() != h.len() || b.len() < 3 { return fail("need equal-length base/head lists of at least 3 rounds".into()); }
+    if !(ok_upper.is_finite() && bad_lower.is_finite() && ok_upper > 0.0 && bad_lower >= ok_upper) { return fail("thresholds need 0 < ok-upper <= bad-lower".into()); }
+    if boots < 200 { return fail("--boots must be at least 200".into()); }
+    // ratio is "how much worse": head/base for lower-is-better, base/head for higher-is-better
+    let ratios: Vec<f64> = b.iter().zip(&h).map(|(b, h)| if higher { b / h } else { h / b }).collect();
+    let (lo, hi) = bootstrap_median_ci(&ratios, boots, seed);
+    let (class, rc) = classify_ratio(lo, hi, ok_upper, bad_lower);
+    println!("{}", json!({
+        "mode": "relative", "class": class, "rounds": b.len(), "base": b, "head": h, "ratios": ratios,
+        "base_median": median(&b), "head_median": median(&h), "median_ratio": median(&ratios),
+        "ci95": [lo, hi], "ok_upper": ok_upper, "bad_lower": bad_lower, "seed": seed, "boots": boots,
+    }));
+    rc
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,5 +354,18 @@ mod tests {
         assert_eq!(a(&["100", "--history", "nan,100"]), 2);
         assert_eq!(a(&["5", "--history=-10"]), 2);
         assert_eq!(a(&["1.7e308", "--history=1e308,1e308"]), 2);
+    }
+
+    #[test]
+    fn compare_verdicts_and_determinism() {
+        let a = |v: &[&str]| run_compare(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+        let b = "1,1,1,1,1,1,1,1,1";
+        assert_eq!(a(&["--base", b, "--head", b]), 0);
+        assert_eq!(a(&["--base", b, "--head", "2,2,2,2,2,2,2,2,2"]), 1);
+        assert_eq!(a(&["--base", b, "--head", "1.15,1.15,1.15,1.15,1.15,1.15,1.15,1.15,1.15"]), 4);
+        assert_eq!(a(&["--base", b, "--head", "1,1"]), 2);
+        assert_eq!(a(&["--base", b, "--head", "1,1,1,1,1,1,1,1,x"]), 2);
+        let r = [1.0, 1.3, 0.9, 1.05, 1.0, 1.2, 0.95, 1.1, 1.0];
+        assert_eq!(bootstrap_median_ci(&r, 2000, 7), bootstrap_median_ci(&r, 2000, 7));
     }
 }

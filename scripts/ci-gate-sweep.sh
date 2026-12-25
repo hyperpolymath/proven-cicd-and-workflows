@@ -54,7 +54,6 @@ done
 [[ -n $WORK ]] || WORK=$(mktemp -d) || exit 1
 mkdir -p "$WORK" || exit 1
 PUBLISH="$SUITE/scripts/ci-gate-publish.sh"
-TAMPER="$SUITE/scripts/ci-gate-tamper-status.sh"   # optional: absent in a suite that predates it
 [[ -f $PUBLISH ]] || { echo "::error::ci-gate-sweep: $PUBLISH is missing; NO VERDICT WAS PRODUCED"; exit 1; }
 TAB=$'\t'
 errors=0
@@ -72,6 +71,7 @@ rows="$WORK/rows.tsv"; : > "$rows"        # sha<TAB>source<TAB>state<TAB>descrip
 cand="$WORK/candidates.tsv"; : > "$cand"  # updated_at<TAB>sha<TAB>source
 : > "$WORK/pulls.tsv"
 stopped=''                                 # set to the reason when the GitHub API is unavailable: nothing further is read or evaluated
+listed=0                                   # 1 once the open pull request listing was read in full: its PR numbers are handed to the publisher (empty = none)
 
 # An unavailable read (the REST layer's code 2: 429, a rate-limit 403 past the budget, a 5xx, no answer) is not a
 # verdict and not a failure of the repository: the sweep stops at once and says what it did not read. Real errors
@@ -120,6 +120,7 @@ if [[ -z $stopped ]]; then
         errors=$((errors + 1))
       fi
     done < "$WORK/pulls.tsv"
+    listed=1
   elif ((rc == 2)); then
     read_unavailable 'the open pull request listing'
   else
@@ -155,7 +156,12 @@ while IFS=$'\t' read -r _ sha src; do
   dir="$WORK/sha-$n"; mkdir -p "$dir"
   echo "::group::$CONTEXT for $sha ($src)"
   rc=0
-  env -u GITHUB_OUTPUT HEAD_SHA="$sha" WORK="$dir/work" GITHUB_STEP_SUMMARY="$dir/summary.md" \
+  # The pull requests of this SHA for the tamper guard, from the listing above (a SHA can head several, forks
+  # included); empty = none. When the listing failed there is no list to hand over: PR_NUMBERS stays unset, and
+  # the publisher lists them itself (and fails closed if it cannot).
+  prs=$(awk -F'\t' -v s="$sha" '$2 == s && $3 ~ /^PR #[0-9]+$/ {sub(/^PR #/, "", $3); print $3}' "$WORK/pulls.tsv" 2> /dev/null | sort -un | paste -sd' ' -)
+  prenv=(-u PR_NUMBERS); ((listed == 0)) || prenv=(PR_NUMBERS="$prs")
+  env -u GITHUB_OUTPUT -u PR_NUMBER "${prenv[@]}" HEAD_SHA="$sha" WORK="$dir/work" GITHUB_STEP_SUMMARY="$dir/summary.md" \
     SERVER_URL="$SERVER_URL" RUN_ID="$RUN_ID" WF_REPO="$WF_REPO" WF_SHA="$WF_SHA" API_RETRY_LEDGER="$WORK/api-retry-ledger" \
     bash "$PUBLISH" > "$dir/out.txt" 2>&1 || rc=$?
   cat "$dir/out.txt"
@@ -182,9 +188,8 @@ while IFS=$'\t' read -r _ sha src; do
     state=error; desc='no verdict line in the publisher output'; errors=$((errors + 1))
   fi
   printf '%s\t%s\t%s\t%s\n' "$sha" "$src" "$state" "$desc" >> "$rows"
-  # The tamper guard for every open pull request with this head (a SHA can head several). It publishes
-  # its own context and never changes the CI/gate row; a guard that could not publish is an error.
-  prs=$(awk -F'\t' -v s="$sha" '$2 == s && $3 ~ /^PR #[0-9]+$/ {sub(/^PR #/, "", $3); print $3}' "$WORK/pulls.tsv" 2> /dev/null | sort -un | paste -sd' ' -)
+  # (`prs`, read above, names the pull requests with this head, for the "tamper guard not evaluated" row below;
+  # the publisher itself runs the guard inside the CI/gate verdict.)
   if (( unavail )); then
     stopped="the publisher for $sha"
     left=$(($(grep -c . "$WORK/todo.tsv") - n))
@@ -198,17 +203,6 @@ while IFS=$'\t' read -r _ sha src; do
     fi
     [[ -z $prs ]] || printf '%s\t%s\tskipped\t%s\n' "$sha" "$src (tamper guard)" 'not evaluated: API unavailable' >> "$rows"
     break
-  fi
-  if [[ -n $prs && -f $TAMPER ]]; then
-    trc=0
-    env -u GITHUB_OUTPUT HEAD_SHA="$sha" PR_NUMBERS="$prs" SERVER_URL="$SERVER_URL" RUN_ID="$RUN_ID" \
-      bash "$TAMPER" > "$dir/tamper.txt" 2>&1 || trc=$?
-    cat "$dir/tamper.txt"
-    if (( trc != 0 )); then
-      tdesc=$(grep -h '^::error::' "$dir/tamper.txt" | tail -n 1 | cut -c1-140)
-      printf '%s\t%s\terror\t%s\n' "$sha" "$src (tamper guard)" "${tdesc:-the tamper guard published no status}" >> "$rows"
-      errors=$((errors + 1))
-    fi
   fi
 done < "$WORK/todo.tsv"
 

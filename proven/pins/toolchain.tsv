@@ -5,3 +5,4 @@ nickel	1.18.0	-	ARCHITECTURE.adoc, Other policy rules	no consumer in this reposi
 yq	v4.53.3	-	SQ-GEN-04, CASE-033	mikefarah yq; the kyaml format check needs it
 actionlint	1.7.7	-	docs/CI-GATE.adoc, .proven/README.adoc	workflow lint; the coverage-report job builds it with go install
 shellcheck	0.10.0	-	docs/CI-GATE.adoc, .proven/README.adoc	actionlint runs it; the coverage-report job installs the release, sha256-checked
+idris2	0.8.0	-	docs/PROVEN-ADOPTION.adoc, section 5	built from source at the commit pinned in scripts/proven-install-idris2.sh; proven is on 0.8.0

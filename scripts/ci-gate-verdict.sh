@@ -34,8 +34,11 @@
 #  b. Else if ANY workflow run of the commit but the gate's own (kept or superseded, so a
 #     rerun of an older run counts) is still queued/in_progress/waiting/requested/pending
 #     => pending (even if every name already has a passing job: a later producer of the same
-#     name may still fail), and failure once the oldest kept or active run is older than the
-#     timeout. Job verdicts still come only from the kept runs' latest-attempt jobs.
+#     name may still fail), and failure once any ACTIVE run is older than the timeout, each run
+#     measured from its OWN start (`run_started_at`, else `created_at`), never from the oldest run
+#     of the commit: a head that stays unchanged for days must not time out a scheduled run that
+#     started minutes ago (owner ruling 2026-12-16). Completed runs never time out. Job verdicts
+#     still come only from the kept runs' latest-attempt jobs.
 #  c. Else nothing is active: a required name with no job => failure ("never reported");
 #     a required name with a job that never completed => failure; otherwise success.
 set -uo pipefail
@@ -67,8 +70,8 @@ done
 [[ -f $profile && -f $jobs && -f $wruns ]] || fail 'ci-gate: an input file is missing'
 bash "$ROOT/scripts/validate-ci-gate-profile.sh" "$profile" "$repository" "$context" >/dev/null 2>&1 \
   || fail 'ci-gate: profile missing, malformed, for another repository, or names the gate itself'
-jq -e 'type == "array"' "$jobs" >/dev/null 2>&1 || fail 'ci-gate: jobs are not a JSON array'
-jq -e 'type == "array"' "$wruns" >/dev/null 2>&1 || fail 'ci-gate: workflow runs are not a JSON array'
+jq -es 'length == 1 and (.[0] | type == "array")' "$jobs" >/dev/null 2>&1 || fail 'ci-gate: jobs are not a JSON array'
+jq -es 'length == 1 and (.[0] | type == "array")' "$wruns" >/dev/null 2>&1 || fail 'ci-gate: workflow runs are not a JSON array'
 
 keptf=$(mktemp) || fail 'ci-gate: cannot create a temporary file'
 trap 'rm -f "$keptf"' EXIT
@@ -138,13 +141,22 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
   ($rows | map(select(.open | length > 0)) | map(.name)) as $unfinished |
   [$wr[0][] | select(.name != $gate) | select(.status as $s | active | index($s))] as $running |
   ($running | map(.name) | unique) as $runningNames |
-  (($kept + $running) as $clock | if ($clock | length) > 0 then (($clock | map(.created_at | fromdateiso8601) | min) as $oldest | (($now - $oldest) / 60 | floor)) else null end) as $age |
+  # Fail closed on malformed data: every kept or active run must carry a parseable start, even a completed one that is never aged.
+  ($kept + $running | map((.run_started_at // .created_at) | fromdateiso8601) | length) as $parsedRuns |
+  # Each ACTIVE run is aged from its OWN start (run_started_at, else created_at), not from the oldest run of the commit.
+  ($running | map(. + {age: (($now - ((.run_started_at // .created_at) | fromdateiso8601)) / 60 | floor)})) as $aged |
+  ($aged | map(select(.age >= $timeout))) as $overdue |
+  ($overdue | map(select(.status != "in_progress")) | map(.name) | unique) as $overdueNotStarted |
+  ($overdue | map(.name) | unique) as $overdueNames |
+  (if ($aged | length) > 0 then ($aged | map(.age) | max) else null end) as $age |
   (if ($failed | length) > 0 then
      {state: "failure", description: ("failed: " + ($failed | map(.name + " (" + (.bad | unique | join("/")) + ")") | join(", ")))}
-   elif ($running | length) > 0 and $age != null and $age < $timeout then
+   elif ($running | length) > 0 and ($overdue | length) == 0 then
      {state: "pending", description: ("waiting for " + ($running | length | tostring) + " workflow runs: " + names($runningNames))}
-   elif ($running | length) > 0 then
-     {state: "failure", description: ("timed out after " + ($timeout | tostring) + " min: " + names($runningNames))}
+   elif ($overdueNotStarted | length) > 0 then
+     {state: "failure", description: ("stalled: never started within " + ($timeout | tostring) + " min: " + names($overdueNotStarted))}
+   elif ($overdue | length) > 0 then
+     {state: "failure", description: ("timed out after " + ($timeout | tostring) + " min: " + names($overdueNames))}
    elif ($missing | length) > 0 then
      {state: "failure", description: ("never reported: " + names($missing))}
    elif ($unfinished | length) > 0 then
@@ -162,7 +174,7 @@ result=$(jq -n --slurpfile profile "$profile" --slurpfile jb "$jobs" --slurpfile
     (if ($inherited | length) > 0 then "\n\nInherited (red on the base, not caused by this pull request; design 3.8): " + ($inherited | map(.name) | join(", ")) + " judged against " + $ev.base_ref + "@" + $ev.base_sha + "." else "" end) +
     (if ($profile[0].differential == true) and ($diffOn | not) then "\n\nDifferential mode is on for this repository but inheritance was NOT applied (no evidence, evidence says the base was unreadable, or the ruleset is not strict): the gate is absolute." else "" end) +
     "\n\nWorkflow runs read: " + ($kept | length | tostring) + ", still active: " + ($running | length | tostring) +
-    (if $age != null then "; oldest is " + ($age | tostring) + " min old (timeout " + ($timeout | tostring) + ")." else "." end) +
+    (if $age != null then "; oldest active run is " + ($age | tostring) + " min old (timeout " + ($timeout | tostring) + ")." else "." end) +
     "\n\nOnly GitHub Actions jobs of the latest attempt are counted; every job of a required identity (workflow file and job name) must succeed; skipped and neutral are not passes. Third-party checks are out of scope.\n")}
 ' 2>/dev/null) || fail 'ci-gate: verdict evaluation failed on malformed job or workflow run data'
 

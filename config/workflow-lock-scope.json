@@ -27,6 +27,11 @@
       "reason": "Experimental Idris2 kernel and read-only execution bridge canary; full-SHA actions, no lock-map onboarding or consumer enforcement."
     },
     {
+      "path": ".github/workflows/burble-otp-signing-canary.yml",
+      "mode": "managed",
+      "reason": "The one-run Burble canary locks the attestation and artifact upload actions by full commit SHA."
+    },
+    {
       "path": ".github/workflows/ci-gate.yml",
       "mode": "immutable",
       "reason": "Interim CI/gate reusable: uses no actions, reads only API metadata and its own suite files at job.workflow_sha; nothing from a consumer is checked out or run."
@@ -108,6 +113,16 @@
     },
     {
       "path": ".github/workflows/rust-ci.yml",
+      "mode": "immutable",
+      "reason": "Full-SHA source references outside the existing lock map; remote closure is not certified by this scope guard."
+    },
+    {
+      "path": ".github/workflows/scorecard-reusable.yml",
+      "mode": "immutable",
+      "reason": "Full-SHA source references outside the existing lock map; remote closure is not certified by this scope guard."
+    },
+    {
+      "path": ".github/workflows/scorecard-self-test.yml",
       "mode": "immutable",
       "reason": "Full-SHA source references outside the existing lock map; remote closure is not certified by this scope guard."
     },

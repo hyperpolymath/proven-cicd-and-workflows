@@ -21,6 +21,11 @@ FX="$ROOT/tests/fixtures/ci-gate"
 WORK=$(mktemp -d); trap 'rm -rf "$WORK"' EXIT
 FAIL=0
 
+# The tamper guard moved from a separate step (BASE: ci-gate-tamper-status.sh posting CI/gate-tamper-guard after the
+# publisher, on workflow_run completed) into the publisher's verdict (this tree: the same scripts, called by the publisher,
+# returning their verdict in a file, reading through the REST layer). So the BEFORE side of a whole gate job is BASE's
+# publisher PLUS BASE's tamper step; the AFTER side is this tree's publisher alone.
+#
 # the fake GitHub: the heredoc of tests/ci-gate.sh, verbatim
 mkdir -p "$WORK/inner" "$WORK/bin"
 awk '/^cat > "\$FAKEGH\/bin\/gh" <<.FAKEGH_EOF.$/ { on = 1; next } /^FAKEGH_EOF$/ { on = 0 } on' "$ROOT/tests/ci-gate.sh" > "$WORK/inner/gh"
@@ -47,7 +52,7 @@ printf '%s\n' "$out"; exit "$rc"
 EOF
 chmod +x "$WORK/bin/gh"
 
-suite() { # <dir> <publisher source>
+suite() { # <dir> <publisher source> <tamper status source> <tamper guard source>
   mkdir -p "$1/scripts" "$1/profiles/ci-gate/example"
   cp "$ROOT"/scripts/ci-gate-verdict.sh "$ROOT"/scripts/validate-ci-gate-profile.sh "$1/scripts/"
   cp "$2" "$1/scripts/ci-gate-publish.sh"
@@ -55,8 +60,10 @@ suite() { # <dir> <publisher source>
   cp "$FX/profile.json" "$1/profiles/ci-gate/example/repo.json"
 }
 git -C "$ROOT" show "$BASE:scripts/ci-gate-publish.sh" > "$WORK/old-publish.sh" || { echo "no publisher at $BASE"; exit 1; }
-suite "$WORK/before" "$WORK/old-publish.sh"
-suite "$WORK/after" "$ROOT/scripts/ci-gate-publish.sh"
+git -C "$ROOT" show "$BASE:scripts/ci-gate-tamper-status.sh" > "$WORK/old-status.sh" || { echo "no tamper status script at $BASE"; exit 1; }
+git -C "$ROOT" show "$BASE:scripts/ci-gate-tamper-guard.sh" > "$WORK/old-guard.sh" || { echo "no tamper guard script at $BASE"; exit 1; }
+suite "$WORK/before" "$WORK/old-publish.sh" "$WORK/old-status.sh" "$WORK/old-guard.sh"
+suite "$WORK/after" "$ROOT/scripts/ci-gate-publish.sh" "$ROOT/scripts/ci-gate-tamper-status.sh" "$ROOT/scripts/ci-gate-tamper-guard.sh"
 # each side sources the layer its own workflow writes (CI_GATE_STATUS_LIB): BASE's status writer, this tree's REST layer
 heredoc() { awk '/<<.CI_GATE_STATUS_EOF.$/{f=1;next} /^ *CI_GATE_STATUS_EOF$/{f=0} f' | sed 's/^          //'; }
 git -C "$ROOT" show "$BASE:.github/workflows/ci-gate.yml" | heredoc > "$WORK/before-lib.sh"
@@ -68,6 +75,11 @@ scenario() { # <runs jq over the fixture> [jobs jq over the fixture] -> a fresh 
   rm -rf "$WORK/gh"; mkdir -p "$WORK/gh"
   jq -c "$1" "$FX/workflow-runs.json" > "$WORK/gh/runs.1.json"; jq -c "${2:-.}" "$FX/jobs.json" > "$WORK/gh/jobs.json"
   echo 0 > "$WORK/gh/clock"; : > "$WORK/gh/sleeps"
+  # no open pull request at the head, unless a scenario adds one (PRS=1)
+  if [[ ${PRS:-0} == 1 ]]; then
+    printf '[{"number":7,"updated_at":"2026-11-17T10:00:00Z","head":{"sha":"%s"}}]\n' "$SHA" > "$WORK/gh/pulls.json"
+    printf '[{"filename":"README.adoc"},{"filename":"src/main.rs"}]\n' > "$WORK/gh/files.json"; echo "{\"7\":\"$SHA\"}" > "$WORK/gh/heads.json"
+  else echo '[]' > "$WORK/gh/pulls.json"; fi
 }
 billed() { # <before|after> -> billed requests of one publisher invocation
   : > "$WORK/bill"; rm -rf "$WORK/pw"
@@ -75,7 +87,13 @@ billed() { # <before|after> -> billed requests of one publisher invocation
     CONTEXT=CI/gate TIMEOUT_MINUTES=180 GATE_NAME='CI gate' SUITE="$WORK/$1" CI_GATE_STATUS_LIB="$WORK/$1-lib.sh" WORK="$WORK/pw" CI_GATE_NOW="$NOW" \
     CI_GATE_CLOCK="$WORK/clock" CI_GATE_SLEEP="$WORK/nap" GITHUB_OUTPUT="$WORK/gho" GITHUB_STEP_SUMMARY="$WORK/gss" \
     bash "$WORK/$1/scripts/ci-gate-publish.sh" > "$WORK/$1.out" 2>&1
-  echo "$?:$(awk '{ s += $1 } END { print s + 0 }' "$WORK/bill")"
+  prc=$?
+  if [[ $1 == before ]]; then
+    # BASE's separate tamper step (workflow_run completed): lists the open pull requests itself, judges each, posts its own status
+    env PATH="$WORK/bin:$PATH" INNER="$WORK/inner" BILL="$WORK/bill" FAKEGH_DIR="$WORK/gh" REPO=example/repo HEAD_SHA="$SHA" \
+      SUITE="$WORK/before" RUN_ID=1 bash "$WORK/before/scripts/ci-gate-tamper-status.sh" > "$WORK/before.tamper.out" 2>&1 || true
+  fi
+  echo "$prc:$(awk '{ s += $1 } END { print s + 0 }' "$WORK/bill")"
 }
 printf '#!/usr/bin/env bash\ncat "%s/gh/clock"\n' "$WORK" > "$WORK/clock"
 printf '#!/usr/bin/env bash\necho $(( $(cat "%s/gh/clock") + $1 )) > "%s/gh/clock"\n' "$WORK" "$WORK" > "$WORK/nap"
@@ -114,7 +132,7 @@ for s in "settled, 4 runs on the head:." "a required run still active:$ACTIVE" "
   va=$(grep -E 'state=|CI/gate = |::error::' "$WORK/after.out" | sed 's/[0-9]\+s//g')
   [[ -n $vb && -n $va ]] || { echo "  FAIL no verdict line found for '$label' (before: ${#vb} bytes, after: ${#va} bytes)"; FAIL=1; }
   [[ $vb == "$va" ]] || { echo "  FAIL verdict output differs for '$label'"; diff <(echo "$vb") <(echo "$va") | head -6; FAIL=1; }
-  row "publisher: $label" "${b#*:}" "${a#*:}"
+  row "whole job (before: publisher + tamper step): $label" "${b#*:}" "${a#*:}"
   [[ -z ${BENCH_VERBOSE:-} ]] || { echo "    before:"; sed "s/^/      /" "$WORK/before.out" | grep -E "state|CI/gate" | head -3; echo "    after:"; sed "s/^/      /" "$WORK/after.out" | grep -E "state|CI/gate" | head -3; awk "{print \"      \" \$1, \$2, \$NF}" "$WORK/bill"; }
 done
 echo

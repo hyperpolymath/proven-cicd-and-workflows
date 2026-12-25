@@ -72,5 +72,5 @@ tests not yet in `tests/unit.list` (they run nowhere in CI today; bring in as th
 
 * One required check, `proven / verdict`, so adding runners never changes the ruleset.
 * Waivers are explicit, expire, and show in the verdict (a transition tool, not a pass on absence).
-* The first bench run needs `baselining = true` in the manifest; otherwise no history fails.
+* Bench lanes are relative (base vs head in one job) and need no baseline or `baselining`. Only an explicit `mode = "absolute"` lane needs `baselining = true` for its first run; otherwise no history fails.
 * Repo-wide N/A and language ignores need a written reason.

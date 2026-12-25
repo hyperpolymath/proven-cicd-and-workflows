@@ -3,6 +3,7 @@
 
 One file per repository: `profiles/ci-gate/<owner>/<repo>.json`, selected by `github.repository`
 (never by an input) and read by `.github/workflows/ci-gate.yml` at its own pinned commit.
+Owner and repository names are case-insensitive on GitHub, so the exact-case file wins; failing that exactly one file whose path matches in lowercase is used. Two files differing only in case are refused (ambiguous, fail closed), and a suite test refuses to ship such a pair.
 Format (I-JSON, JCS-serialised: sorted keys, compact, one line):
 
 [source,json]
@@ -43,6 +44,7 @@ triggers, `if:` conditions and `continue-on-error`.
 |`hyperpolymath/panic-attack` |`ef1842e951b3b3df72ca8680fc3ca0b8579ac59d` (PR 306) |`7b9f145c2194eb0d46ace82a5a4518db5db38a5e`
 |`catachresis-colloquium/enaction-engine` |`ca71493265d2b8ca067271f67e2706e8a20bd3c1` (PR 139, merged) |`8bf43d18159cd4b612ebe0804113161d4cf5f4cf`
 |`hyperpolymath/scaffoldia` (2026-11-27, see "Onboarded 2026-11-27") |`0f9e8ce27efea4e5e69abcc9cecbcd95b9601be3` (PR 81) |`8c833fbe38c63561b7a9d7bc1c74f786c95d49d1`
+|`hyperpolymath/prover-images` (2026-12-05, see "Onboarded 2026-12-05") |`9697b1b638c3f04f0f00f34b542dbf27e3b5c33c` (PR 2) |`c972dc9912a52c7dfcc14be542a34bbcebd65d9a`
 |===
 
 Each name below was migrated to one entry per producing workflow, using the `path` of the workflow runs read at the two commits above (the producers were identical at both). Included in all three: `estate-rules`, `Estate Governance Policy`, `Central Estate CI/CD Audit`,
@@ -112,6 +114,23 @@ Left out, beyond the general exclusions (CodeQL matrix jobs and the advisory dog
 * `workflow-linter.yml` and `e2e.yml` are red on `main` (`e2e.yml` is also path-filtered).
 * `wellknown-enforcement.yml`, `rhodibot.yml`, `label-triage.yml` and `boj-build.yml` are scheduled, issue-driven or skipped.
 
+== Onboarded 2026-12-05
+
+`hyperpolymath/prover-images`. The repository had no profile, so its `CI/gate` caller failed closed. The list was read from the authenticated API (`actions/workflows/<file>/runs?head_sha=`, then each run's `jobs?filter=latest`) at the pull request head `9697b1b638c3f04f0f00f34b542dbf27e3b5c33c` (PR 2) and the latest `main` push `c972dc9912a52c7dfcc14be542a34bbcebd65d9a`, under the rule at the top of this file, and checked with `validate-ci-gate-profile.sh`. The repository's `main` ruleset (`.github/rulesets/base.json`) requires no status check and `branches/main/protection` returns 404, so the list is derived from the rule, not from a ruleset.
+
+Listed (16 entries; every job succeeded at both commits, in a workflow with no path filter, no job-level `if:` that skips it on either event, and no `continue-on-error` on the job): `🔴 GATE: Empty-linter (invisible characters)` from both `dogfood-gate.yml` and `empty-linter.yml`, `estate-rules`, `Estate Governance Policy`, `check` (`guix-policy.yml`), `Idris2 proofs compile, no holes`, `actions.lock is in sync with the workflow YAML`, `Central Estate CI/CD Audit`, `openssf-compliance`, `Proven 3-outcome test & bench suite`, `Rust standalone tools and workspace gate`, `scan / gitleaks`, `scan / rust-secrets`, `scan / shell-secrets`, `check` (`security-policy.yml`), and `Squabble CI chains & required-context gate`.
+
+Evidence runs, pull request head then `main` push: `dogfood-gate.yml` 47494742299 / 46735770305; `empty-linter.yml` 47494742350 / 46735770527; `estate-rules.yml` 47494742426 / 46735770477; `governance.yml` 47494742455 / 46735770349; `guix-policy.yml` 47494742364 / 46735770542; `idris2-proofs.yml` 47494742435 / 46735769830; `lock-sync-gate.yml` 47494742480 / 46735770312; `main-estate-audit.yml` 47494742328 / 46735770531; `ossf-best-practices.yml` 47494742510 / 46735770664; `proven-tests.yml` 47494742472 / 46735770471; `rust-ci.yml` 47494742338 / 46735770723; `secret-scanner.yml` 47494742347 / 46735770308; `security-policy.yml` 47494742501 / 46735770435; `squabble.yml` 47494742332 / 46735770007.
+
+Left out, beyond the general exclusions:
+
+* `Canon lockstep` (`dogfood-gate.yml`): fetches the canon at run time, as in "Excluded, and why".
+* `lint-workflows` (`workflow-linter.yml`): `paths: ['.github/workflows/**']` on both `pull_request` and `push`, so a pull request that touches no workflow would fail the gate as `never reported`.
+* `Debt ratchet` (`governance.yml`): pull request only, skipped on the `main` push. `Deed conformance`, `K9 conformance` and `Existing A2ML (advisory)`: `continue-on-error` on an `ADVISORY` switch.
+* `Validate DEED manifests`, `Validate K9 contracts` and `Publish the lane badges` (`dogfood-gate.yml`): skipped on pull requests. The two `🟡 CHECK` jobs, `Validate eclexiaiser manifest`, `Dogfooding compliance summary`, `SonarQube` and the three jobs of `static-analysis-gate.yml` are advisory or third-party, as in the general list.
+* `quality.yml`, `codeql.yml` and `hypatia-scan.yml`: red on the pull request head and on `main`, so they cannot be required today.
+* `ci-gate.yml` itself: the validator forbids it. The verdict drops runs named `CI gate` before reading their jobs, so a profile that required that job would read `never reported` and fail.
+
 == The suite's own profile (`hyperpolymath/proven-cicd-and-workflows.json`)
 
 The suite's own `main` ruleset requires the status context `CI / gate`, which its own caller (`.github/workflows/ci-gate-caller.yml`) now publishes. Read 2026-11-17 from the unauthenticated GitHub API: `actions/runs?head_sha=<sha>` (9 runs on the pull request head, 10 on `main`) and each run's `jobs?filter=latest` (19 and 25 jobs). Evidence commits: pull request head `eaf59c629a80efd30c59e44b09374ecbef55615a` (PR 139) and `main` `9eb0bbf9bd80b7964ce5b9957e75821b3cd4a55b`. Before this change the suite had no workflow named `CI gate`, so neither commit has a run of it.
@@ -133,3 +152,29 @@ Excluded, and why:
 * `Analyze (actions)` and `Analyze (rust)`: CodeQL, a third-party app (`dynamic/github-code-scanning`), not an Actions job of this repository.
 * The gate itself (`CI gate`, context `CI / gate`): never listed, and the validator forbids the caller's context.
 * Not read from a live run: the profile was checked by replaying the verdict script offline over these two commits (both `success`, all 11 required checks passed). No run of the gate itself has happened on GitHub.
+
+== proven-tests-and-benches (W49 S8, 2026-11-30)
+
+18 entries: exactly the 18 contexts of ruleset 24309728 minus the gate's own, each with an unconditional pull-request producer at the default-branch tip (producer map by `scripts/pr-producers.sh`, run by the hub; the 13 `governance / ...` contexts from `governance.yml`, `hypatia / Hypatia Neurosymbolic Analysis` from `hypatia-scan.yml`, `scan / {gitleaks, rust-secrets, shell-secrets}` from `secret-scanner.yml`, `Build, test and benchmark` from `ci.yml`). The gate's own context for this repository is `CI / gate` (ruleset 23871257; the S8 caller overrides the template's `CI/gate`, owner ruling 2026-11-30).
+
+Not listed: `Proven lock gate` (`proven-lock-gate.yml`) and `proven` (`proven.yml`): the existing rulesets do not require them, so listing them would add blockers that nothing asked for; the umbrella's `proven / verdict` joins when the S8 `proven.yml` caller has run on the default branch. *No canary evidence is recorded for any entry* (design 4.3): none of the 18 was observed failing on a planted defect, and "green on the default branch" was not re-read by this change. The set is the one the existing ruleset already requires, so it adds no new blocker.
+
+== Canary evidence (optional `canary` member, W49 S5)
+
+A check may become *required* in a repository only with recorded proof (design `docs/design/CI-PROGRAMME-2026-W49.adoc`, 4.3): it passed on the repository's default-branch head, and it was seen to fail on a planted defect. An entry may therefore carry one optional member:
+
+[source,json]
+----
+{"canary": {"at": "2026-11-30T12:00:00Z", "negative_run_id": 200, "run_id": 100, "sha": "<40 hex>"},
+ "job": "scan / gitleaks", "workflow": ".github/workflows/secret-scanner.yml"}
+----
+
+`sha` is the default-branch head the positive run was on; `run_id` is that successful run; `negative_run_id` is a different run in which the check failed on a planted defect; `at` is UTC to the second. The validator (`validate.jq`) enforces exactly this shape and nothing else: an unknown member, a short or upper-case sha, a non-integer or zero run id, equal run ids, or an offset timestamp are refused. The member is optional until wave 2: existing profiles need no changes, and the verdict script reads only `job` and `workflow`. The validator checks *shape*, not truth: it does not call the API to prove the runs exist or that they say what the entry claims; that comparison belongs to the steward's daily re-check (design 4.3).
+
+== Onboarded 2026-12-07
+
+`hyperpolymath/nextgen-particularity` and `hyperpolymath/trope-studio`, both minted from `rsr-template-repo` on 2026-12-02 (draft PRs nextgen-particularity#1 and trope-studio#4). Neither had a profile, so each `CI/gate` caller failed closed ("no CI/gate profile").
+
+*This list was not derived under the rule at the top of this file.* These repositories have no `main` history of their own and, when the list was written, most workflow runs on the pull request heads were still queued, so no run of the listed jobs could be read at both commits. The list is instead the set "included in all" the repositories above, taken only where the workflow file in each repository is byte-identical across the two repositories and defines the job with that name and no path filter (read from the files at nextgen-particularity `2b0093d89673926807e50b2a7061e626ab11f129` and trope-studio `27cd1633652fbd978fc9fed944e661e08c1b288e`). Of the eleven entries, only `actions.lock is in sync with the workflow YAML` had been seen to succeed on those heads. It should be re-checked against real runs once they finish; a listed job that never reports makes the gate fail closed, which is the intended behaviour.
+
+Left out: `Proven suite verdict`, `Agda, Rocq and Lean in the pinned Guix`, `mint-gates`, `Rust standalone tools and workspace gate` and `scan / rust-secrets` (these repositories carry no Rust or Agda code of their own yet; add them when that changes), and everything excluded above.

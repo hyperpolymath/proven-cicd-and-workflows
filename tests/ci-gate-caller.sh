@@ -165,6 +165,25 @@ mk; render; expect "no consumer checker present" 0 "wrote"
 case "$OUT" in *"consumer lock checker"*) bad "mentions a checker that is absent" ;; *) ok "absent checker: nothing reported" ;; esac
 mk; stub 'exit 0'; SHA=zzz render; expect "refusal before write still wins; checker not reached" 1 "40-hex"
 
+echo "== --context: a per-repository commit-status context (e.g. a legacy ruleset that still spells it 'CI/gate') =="
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "CI/gate"; expect "render with --context 'CI/gate'" 0 "wrote: .github/workflows/ci-gate.yml"
+F="$C/.github/workflows/ci-gate.yml"
+[ "$(grep -c 'context: "CI/gate"' "$F")" = 2 ] && ok "both calls carry the overridden context" || bad "context override not applied to both calls"
+grep -q 'context: "CI / gate"' "$F" && bad "the default context survived next to the override" || ok "no default context left behind"
+run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "CI/gate"; expect "second render with the same context" 0 "unchanged: .github/workflows/ci-gate.yml"
+check --repo "$REPO"; expect "check accepts an overridden, consistent, valid context (compares against the template rendered with it)" 0 "clean"
+sed -i '0,/context: "CI\/gate"/s//context: "CI \/ gate"/' "$F"; check --repo "$REPO"; expect "the two calls carry different contexts" 1 "DRIFT context-inconsistent"
+sed -i 's#context: "CI / gate"#context: "CI/gate"#' "$F"; check --repo "$REPO"; expect "restored: clean again" 0 "clean"
+sed -i 's#context: "CI/gate"#context: "CI  /  gate"#' "$F"; check --repo "$REPO"; expect "a context with repeated interior spaces" 1 "DRIFT context-invalid"
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C"; echo "# local edit" >> "$C/.github/workflows/ci-gate.yml"
+check --repo "$REPO"; expect "an overridden-context check still catches a hand edit (default context)" 1 "DRIFT caller-differs"
+for bad_ctx in ' leading' 'trailing ' 'two  spaces' $'tab\tx' $'new\nline' '-dash' "$(printf 'x%.0s' {1..129})" ''; do
+  mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "$bad_ctx"
+  [ "$RC" = 2 ] && [ ! -e "$C/.github/workflows/ci-gate.yml" ] && ok "render refuses context $(printf '%q' "${bad_ctx:0:20}") before writing" || bad "render accepted or wrote for context $(printf '%q' "${bad_ctx:0:20}")"
+done
+mk; run render --suite "$SUITE" --suite-sha "$SHA_A" --repo "$REPO" --checkout "$C" --context "$(printf 'x%.0s' {1..128})"; expect "a 128-character context is accepted" 0 "wrote"
+mk; check --repo "$REPO" --context "CI/gate"; expect "--context is a render option, not a check option" 2 "render option"
+
 echo "== check on a clean tree, then each drift kind =="
 clean() { mk; cp "$ROOT/tests/fixtures/actions-lock/v0.0.2.lock" "$C/.github/workflows/actions.lock"; render >/dev/null; F="$C/.github/workflows/ci-gate.yml"; L="$C/.github/workflows/actions.lock"; }
 clean; T0=$(tree); check --repo "$REPO"; expect "clean tree with lock" 0 "clean"
@@ -190,6 +209,24 @@ clean; T0=$(tree); run check --suite "$SUITE" --checkout "$C" --repo hyperpolyma
 mk; check; expect "check on an empty checkout" 1 "DRIFT caller-missing"
 clean; rm "$L"; check; expect "no actions.lock: lock checks reported not run" 0 "lock checks not run"
 
+echo "== the suite's own repository (self mode: ci-gate.yml is the reusable, its caller is ci-gate-caller.yml) =="
+SELF=hyperpolymath/proven-cicd-and-workflows
+selfmk() { mk; cp "$ROOT/tests/fixtures/actions-lock/v0.0.2.lock" "$C/.github/workflows/actions.lock"
+  printf 'name: CI gate\njobs:\n  gate:\n    uses: ./.github/workflows/ci-gate.yml\n  gate-pr:\n    uses: ./.github/workflows/ci-gate.yml\n' > "$C/.github/workflows/ci-gate-caller.yml"
+  printf 'name: CI gate reusable\non: workflow_call\n' > "$C/.github/workflows/ci-gate.yml"; }
+selfmk; T0=$(tree); check --repo "$SELF"; expect "suite repo, local caller, no pin, no lock entry: clean" 0 "clean"
+[ "$T0" = "$(tree)" ] && ok "self mode check writes nothing" || bad "self mode check modified the tree"
+selfmk; check --repo "$REPO"; expect "the SAME tree under a consumer repo name still reports the missing pin (self mode is for the suite only)" 1 "DRIFT pin-missing"
+selfmk; rm "$C/.github/workflows/ci-gate-caller.yml"; check --repo "$SELF"; expect "suite repo without its caller" 1 "DRIFT self-caller-missing"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    uses: hyperpolymath/proven-cicd-and-workflows/.github/workflows/ci-gate.yml@%s\n' "$SHA_A" > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller self-pinned by SHA (the wrong fix)" 1 "DRIFT self-caller-not-local"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    runs-on: ubuntu-latest\n' > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller that calls nothing" 1 "DRIFT self-caller-not-local"
+selfmk; printf 'name: CI gate\njobs:\n  gate:\n    uses: ./.github/workflows/ci-gate.yml\n  other:\n    uses: ./.github/workflows/something-else.yml\n' > "$C/.github/workflows/ci-gate-caller.yml"
+check --repo "$SELF"; expect "suite repo caller that also calls another reusable" 1 "DRIFT self-caller-not-local"
+selfmk; printf '%s' "$GUARD_BODY" > "$C/.github/workflows/ci-gate-tamper-guard-caller.yml"; check --repo "$SELF"; expect "self mode still flags a leftover guard caller" 1 "DRIFT guard-caller-leftover"
+selfmk; yq -i -I4 '.workflows[".github/workflows/ci-gate-tamper-guard-caller.yml"] = []' "$C/.github/workflows/actions.lock"; check --repo "$SELF"; expect "self mode still flags a retired guard in the lock" 1 "DRIFT lock-extra-entry"
+
 echo "== an unparseable guard-named workflow is an error, never 'clean' =="
 clean_c() { clean; printf 'jobs: [unclosed\n' > "$C/.github/workflows/ci-gate-tamper-guard-bad.yml"; }
 clean_c; T0=$(tree); check; expect "check with a malformed guard-named file" 2 "cannot inspect workflows"
@@ -212,6 +249,29 @@ render; expect "render with a malformed actions.lock" 3 "unreadable"
 clean; printf 'version: %s\nworkflows: [1, 2]\n' "'v0.0.2'" > "$L"
 check; expect "check with a lock whose workflows is not a map" 3 "no workflows map"
 
+
+echo "== profile lookup is case-insensitive (GitHub names are); exact case first, exactly one match =="
+git -C "$SUITE" checkout -q -f -b ci-case "$SHA_A"
+FXP="$ROOT/tests/fixtures/ci-gate/profile.json"
+sed 's#example/repo#hyperpolymath/lowonly-repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/lowonly-repo.json"
+sed 's#example/repo#hyperpolymath/Dual-Repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/Dual-Repo.json"
+printf '{"not":"a profile"}\n' > "$SUITE/profiles/ci-gate/hyperpolymath/dual-repo.json"
+sed 's#example/repo#hyperpolymath/twin-repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/twin-repo.json"
+sed 's#example/repo#hyperpolymath/Twin-Repo#' "$FXP" > "$SUITE/profiles/ci-gate/hyperpolymath/Twin-Repo.json"
+git -C "$SUITE" add -A; git -C "$SUITE" commit -qm case; SHA_CASE=$(git -C "$SUITE" rev-parse HEAD)
+SHA=$SHA_CASE
+mk; R=hyperpolymath/LowOnly-Repo render; expect "a mixed-case repo with a lowercase-only profile is found and validated" 0 "wrote: .github/workflows/ci-gate.yml"
+check --repo hyperpolymath/LowOnly-Repo; expect "check: the same lookup at the caller's own pin is clean" 0 "clean"
+mk; R=hyperpolymath/lowonly-repo render; expect "the exact-case name still renders" 0 "wrote"
+mk; R=hyperpolymath/Dual-Repo render; expect "exact case wins: the valid Dual-Repo.json is used although dual-repo.json is invalid" 0 "wrote"
+mk; R=hyperpolymath/dual-repo render; expect "exact case wins, the other way: the invalid dual-repo.json is the exact file and is refused" 1 "missing or invalid"
+mk; R=hyperpolymath/DUAL-REPO render; expect "an ambiguous case-variant pair (no exact match) fails closed" 1 "ambiguous profile"
+mk; R=hyperpolymath/TWIN-REPO render; expect "a second ambiguous pair fails closed and names both files" 1 "twin-repo.json"
+[ ! -e "$C/.github/workflows/ci-gate.yml" ] && ok "ambiguous: nothing was written" || bad "ambiguous: a caller was written"
+mk; R=hyperpolymath/No-Such-Repo render; expect "no profile at all fails closed with the existing message" 1 "profiles/ci-gate/hyperpolymath/No-Such-Repo.json is missing or invalid at"
+case "$OUT" in *ambiguous*) bad "no profile: wrongly called ambiguous" ;; *) ok "no profile: not called ambiguous" ;; esac
+mk; R=hyperpolymath/lowonly-repo-2 render; expect "a different name (not a case difference) is still a miss" 1 "missing or invalid"
+SHA=
 echo
 echo "ci-gate-caller: $PASS passed, $FAIL failed (jq $(jq --version))"
 [ "$FAIL" -eq 0 ]

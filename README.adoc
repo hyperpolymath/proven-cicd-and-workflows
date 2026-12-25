@@ -8,6 +8,8 @@ repository workflows together while preserving the current published coordinate.
 
 == Canonical repository and migration status
 
+The link:docs/assurance/ESTATE-AUDIT-CENSUS-2026-12-03.adoc[3 December 2026 consumer census] records the workflow revision, job count and last observed default-branch run for each repository in issue #43.
+
 [NOTE]
 ====
 This section came from `hyperpolymath/proven-cicd` when its history was merged
@@ -38,7 +40,7 @@ publication. See the checkpoint for the exact remaining boundary.
 
 == Discover the suite
 
-Start with the link:CATALOGUE.adoc[*CI/CD Capability Atlas*]: *36 composite actions
+Start with the link:CATALOGUE.adoc[*CI/CD Capability Atlas*]: *37 composite actions
 in 8 clades*, organised by both purpose and nature. Each capability has a source
 link, an assurance boundary and a status: enforcing, tool-dependent, advisory or
 unfinished. Reusable workflows and caller templates are linked where provided.

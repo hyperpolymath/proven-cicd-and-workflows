@@ -99,9 +99,12 @@ for pattern in "${PATTERNS[@]}"; do
   [[ $rc == 0 || $rc == 1 ]] || { echo '::error::Rust scan could not read its population'; exit 2; }
   hits="$(printf '%s\n' "$raw" \
     | grep -vE "$COMMENT" \
-    | grep -vE "$ENV_RHS" \
-    | grep -vE "$URL_RHS" \
-    | grep -vE "$PRAGMA" || [ $? -eq 1 ])"
+    | grep -vE "$PRAGMA" \
+    | while IFS= read -r line; do
+        assignments="$(printf '%s\n' "$line" | grep -oE "$pattern" \
+          | grep -vE "$ENV_RHS" | grep -vE "$URL_RHS" || [ $? -eq 1 ])"
+        if [[ -n "$assignments" ]]; then printf '%s\n' "$line"; fi
+      done || [ $? -eq 1 ])"
   [ -n "$hits" ] || continue
 
   # ./src was the only path the previous version scanned. Hits there
