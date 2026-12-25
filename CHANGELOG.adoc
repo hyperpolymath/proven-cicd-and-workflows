@@ -3,6 +3,14 @@
 
 == Unreleased
 
+=== Fixed: a failed CI gate status says why (2026-12-25)
+
+* The failure step used to write one generic line for every cause. It now writes `ci-gate: <reason>`: the profile path
+  and suite commit that have no profile, the suite file that could not be read, or the validator's message.
+* A refused API read names the HTTP status, method and endpoint in the status.
+* A consumer gets the new text only after it re-pins: an older pin keeps the generic line. The job log of the step
+  "Read the profile and the verdict scripts" already names the cause there.
+
 === Added: the umbrella provisions Idris2 (2026-12-25)
 
 * `scripts/proven-install-idris2.sh` builds Idris2 0.8.0 from a pinned commit; an unpinned version is refused.

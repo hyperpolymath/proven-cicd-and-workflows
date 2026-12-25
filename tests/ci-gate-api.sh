@@ -402,9 +402,9 @@ mutant "the ETag is written last, and a failed write fails" '&& mv "$API_CACHE/$
 mutant "a failed gh exit on a 2xx is not trusted" 'if ((gh_rc != 0)); then cat "$raw.err" >&2; API_ERR='"'the transfer did not complete'"'; return 2; fi' 'true'
 mutant "a 5xx is unavailable" 'if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then' 'if false; then'
 mutant "no answer is unavailable" 'if [[ $API_CODE == 000 || $API_CODE == 5?? ]]; then' 'if [[ $API_CODE == 5?? ]]; then'
-mutant "a real error is not unavailable" '    API_ERR="HTTP $API_CODE"
+mutant "a real error is not unavailable" '    API_ERR="HTTP $API_CODE from $method ${path%%\?*}"
     cat "$raw.err" >&2
-    return 1' '    API_ERR="HTTP $API_CODE"
+    return 1' '    API_ERR="HTTP $API_CODE from $method ${path%%\?*}"
     cat "$raw.err" >&2
     return 2'
 mutant "api_list keeps the unavailable code" '|| { rc=$?; rm -f "$acc"; return "$rc"; }' '|| { rm -f "$acc"; return 1; }'

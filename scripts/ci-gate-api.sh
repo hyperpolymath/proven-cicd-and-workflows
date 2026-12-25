@@ -191,7 +191,7 @@ api_request() {
       return 2
     fi
     # shellcheck disable=SC2034
-    API_ERR="HTTP $API_CODE"
+    API_ERR="HTTP $API_CODE from $method ${path%%\?*}"
     cat "$raw.err" >&2
     return 1
   done
