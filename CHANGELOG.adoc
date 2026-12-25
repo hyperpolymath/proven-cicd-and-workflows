@@ -3,6 +3,14 @@
 
 == Unreleased
 
+=== Added: the label path of the gate is tested end to end (2026-12-25)
+
+* `tests/ci-gate.sh` drives the real sweep, publisher and tamper guard together: a pull request that touches a gate
+  file is refused, the owner's label turns the same commit green, and a label that is withdrawn, older than the newest
+  commit or from someone who is not an admin does not. Five weakened copies of the scripts must each fail a case.
+* `docs/CI-GATE.adoc`: the label path has been seen live on #276 (refused, labelled by the owner, green). No gate
+  script or workflow changes.
+
 === Added: `registry-judge`, the declared-check judge as a program (2026-12-25)
 
 * `registry-judge REGISTRY NEEDS_JSON SUBJECT_SHA` applies `Assurance.Registry.judge` to a verdict job's own `needs`

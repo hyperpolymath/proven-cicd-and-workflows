@@ -1581,6 +1581,65 @@ tmutant tcase_silence 'the PR numbers are not handed over'  'prenv=(-u PR_NUMBER
 tmutant tcase_listfail 'a failed listing is passed on as an empty set' 'prenv=(-u PR_NUMBERS); ((listed == 0)) || prenv=(PR_NUMBERS="$prs")' 'prenv=(PR_NUMBERS="$prs")'
 pubreset; mk_standin
 
+echo "-- the label path end to end: refused, labelled, green at the next sweep (real sweep, publisher and guard) --"
+# A label event starts no workflow_run, so the owner's label reaches the gate through a sweep. The cases above drive
+# the real guard without the sweep, and the sweep with a stand-in guard; these cases drive both together, keep ONE
+# status history per case, and read the status that stands at the end, which is what the merge rule reads.
+cp "$ROOT/scripts/ci-gate-sweep.sh" "$SUITE_R/scripts/"
+LGUARD="$SUITE_R/scripts/ci-gate-tamper-guard.sh"; LSWEEP="$SUITE_R/scripts/ci-gate-sweep.sh"
+lreset() { # PR #7 at head 31 touches a gate file, every required check passed; the default branch head is 32
+  g_reset; g_files scripts/ci-gate-publish.sh; set_pulls "7 $T1 31"; set_default 32; g_heads 31
+  sweep_sha 31 "$DONE"; sweep_sha 32 "$DONE"
+}
+g_heads() { jq -cn --arg s "$(sha_n "$1")" '{"7": $s}' > "$FAKEGH/heads.json"; }
+lsweep() { local SUITE_DIR="$SUITE_R"; sweep "$@"; }   # `sweep` runs the sweep script of $SUITE_DIR
+stands() { awk -F'\t' -v s="$(sha_n "$1")" '$1 == s && $2 == "CI/gate" { v = $3 } END { print v }' "$FAKEGH/status.log"; }
+LABEL="labeled gate-change-approved"; UNLABEL="unlabeled gate-change-approved"
+lcase_green() { # refused first, then the owner labels the same commit, then green
+  lreset; lsweep; L1=$(stands 31)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L2=$(stands 31)/$RC
+  [[ $L1 == failure/1 && $L2 == success/0 ]]
+}
+lcase_dev() { # the same label from someone who is not an admin changes nothing
+  lreset; lsweep; g_events "$LABEL 2026-11-17T11:00:00Z dev"; lsweep; L1=$(stands 31)/$RC; [[ $L1 == failure/1 ]]
+}
+lcase_withdrawn() { # approval taken back: the standing success is replaced
+  lreset; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss" "$UNLABEL 2026-11-17T11:30:00Z boss"; lsweep; L2=$(stands 31)/$RC
+  [[ $L1 == success/0 && $L2 == failure/1 ]]
+}
+lcase_push() { # a push after the approval: the new head is refused until the owner applies the label again
+  lreset; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC
+  set_pulls "7 2026-11-17T12:00:00Z 33"; g_heads 33; sweep_sha 33 "$DONE"; g_commits 2026-11-17T10:00:00Z 2026-11-17T12:00:00Z
+  lsweep; L2=$(stands 33)/$RC
+  g_events "$LABEL 2026-11-17T11:00:00Z boss" "$UNLABEL 2026-11-17T12:30:00Z boss" "$LABEL 2026-11-17T12:30:01Z boss"; lsweep; L3=$(stands 33)/$RC
+  [[ $L1 == success/0 && $L2 == failure/1 && $L3 == success/0 ]]
+}
+lcase_checks() { # the label approves the gate files only: a failed required check still refuses
+  lreset; sweep_sha 31 "$DONE" "$TESTFAIL"; g_events "$LABEL 2026-11-17T11:00:00Z boss"; lsweep; L1=$(stands 31)/$RC; [[ $L1 == failure/1 ]]
+}
+lcase_green && ok "an unapproved gate-file change is refused; the owner's label turns the same commit green at the next sweep" || bad "label path: before the label '$L1', after it '$L2' (expected failure/1, success/0)"
+lsweep; chk "a further sweep of the approved commit writes no new status" "$(count_for 31)" 2
+lcase_dev && ok "a label from a write actor leaves the commit refused" || bad "a write actor's label gave '$L1'"
+lcase_withdrawn && ok "the label is withdrawn: the standing success becomes failure at the next sweep" || bad "withdrawn label: '$L1' then '$L2' (expected success/0, failure/1)"
+lcase_push && ok "a push after the label is refused until the owner applies the label again" || bad "push after the label: '$L1', '$L2', '$L3' (expected success/0, failure/1, success/0)"
+lcase_checks && ok "the label does not excuse a failed required check" || bad "a failed check under the label gave '$L1'"
+lmutant() { # <case> <what> <file> <old> <new>: the case must fail when <old> (one place) reads <new>
+  cp "$3" "$WORK/label.orig"
+  if ! OLD="$4" NEW="$5" perl -0777 -e 'open(F, "<", $ARGV[0]) or die; $s = <F>; close F; ($o, $n) = @ENV{qw(OLD NEW)}; exit 1 if (() = $s =~ /\Q$o\E/g) != 1; $i = index($s, $o); substr($s, $i, length $o) = $n; open(G, ">", $ARGV[0]) or die; print G $s' "$3"; then
+    bad "label mutant '$2': anchor not found once"
+  elif "$1" > /dev/null 2>&1; then bad "label mutant survived: $2"
+  else ok "label mutant killed: $2 (by $1)"; fi
+  cp "$WORK/label.orig" "$3"
+}
+lmutant lcase_green     'the label is never accepted'                     "$LGUARD" '[[ $perm == admin ]]' 'false'
+lmutant lcase_dev       'any permission will do'                          "$LGUARD" '[[ $perm == admin ]]' 'true'
+lmutant lcase_withdrawn 'a withdrawn label still counts'                  "$LGUARD" 'if .event == "labeled" then [.at' 'if true then [.at'
+lmutant lcase_push      'a label older than the newest commit is accepted' "$LGUARD" '(( applied > newest ))' 'true'
+lmutant lcase_green     'the sweep hands over no pull request'            "$LSWEEP" 'prenv=(PR_NUMBERS="$prs")' 'prenv=(PR_NUMBERS=)'
+lcase_green && ok "control: after the mutants, the restored scripts pass again" || bad "the scripts were not restored after the mutants"
+g_reset; pubreset; mk_standin
+
 echo "== repository coordinate: a leading dot is a name; traversal and malformed ones are not =="
 step_script() { # <file> <step name prefix> -> the step's run: block, de-indented
   awk -v name="$2" '
