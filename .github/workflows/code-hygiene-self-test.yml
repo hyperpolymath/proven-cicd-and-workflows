@@ -253,6 +253,10 @@
           run: "bash tests/ci-gate-caller.sh",
         },
         {
+          # The gate-name lint: only "CI / gate" passes, over fixtures and this repo's callers.
+          run: "bash tests/check-gate-name.sh",
+        },
+        {
           # The shell coverage tracer and gate: lcov statements and hits on
           # fixtures, exclusion matching, and the firing and silence controls.
           # Hard: a tracer that miscounts would make every coverage report lie.

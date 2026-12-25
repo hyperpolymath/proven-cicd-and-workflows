@@ -30,6 +30,8 @@
 #           pin-not-40hex         a suite pin that is not a lowercase 40-hex SHA
 #           pin-inconsistent      the caller's suite pins differ from each other
 #           pin-unknown-to-suite  the pinned SHA is not a commit in the suite clone
+#           context-refused       the gate at the pin accepts only "CI / gate" and the caller passes another name
+#                                 (render refuses the same combination before writing)
 #           caller-differs        the caller differs from the template AT ITS OWN PINNED SHA
 #           profile-missing       (only with --repo) no valid profile at the pinned SHA
 #           lock-entry-missing    actions.lock has no ci-gate.yml entry
@@ -89,6 +91,14 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 wf_dir="$checkout/.github/workflows"
 caller="$checkout/$CALLER_REL"
 lock="$checkout/$LOCK_REL"
+
+# True when the reusable AS IT WAS at $1 refuses every context but DEFAULT_CTX: a caller pinned there with another
+# name gets no verdict at all. Read from the pinned revision, so an older pin keeps its legacy name.
+pin_fixes_name() {
+  git -C "$suite" show "$1:.github/workflows/ci-gate.yml" > "$TMP/reusable.yml" 2>/dev/null || return 1
+  # shellcheck disable=SC2016  # the literal text of the guard, not an expansion
+  grep -qF '"$CONTEXT" == "CI / gate"' "$TMP/reusable.yml"
+}
 
 # Template as it was at $1, with the pin substituted, into $2. Returns non-zero when absent.
 render_template() {
@@ -188,6 +198,9 @@ if [[ $mode == render ]]; then
       *) die "template at $sha has no __CICD_SUITE_SHA__ placeholder" ;;
     esac
   }
+  if [[ ${ctx:-$DEFAULT_CTX} != "$DEFAULT_CTX" ]] && pin_fixes_name "$sha"; then
+    die "the gate at $sha accepts only '$DEFAULT_CTX', not '$ctx'; refusing to render a gate that would produce no verdict"
+  fi
   profile_ok "$sha" "$repo" "$TMP/profile.json" "${ctx:-$DEFAULT_CTX}" \
     || die "${PROFILE_AMBIGUOUS:+ambiguous profile for $repo at $sha: ${PROFILE_AMBIGUOUS}differ only in case; }profiles/ci-gate/$repo.json is missing or invalid at $sha; refusing to render a gate that would fail closed"
   [[ ! -f $lock ]] || lock_check_schema   # refuse an untested lock before anything is written
@@ -304,6 +317,9 @@ else
       if [[ $(wc -l <<<"$ctx_txt") -gt 1 ]]; then flag context-inconsistent "$CALLER_REL carries different contexts: $(tr '\n' '|' <<<"$ctx_txt")"
       elif ! valid_ctx "$ctx_txt"; then flag context-invalid "'$ctx_txt' is not a valid commit-status context"
       else cctx=$ctx_txt; fi
+    fi
+    if [[ $cctx != "$DEFAULT_CTX" ]] && pin_fixes_name "$pin"; then
+      flag context-refused "the gate at pin ${pin:0:12} accepts only '$DEFAULT_CTX', not '$cctx': it would produce no verdict"
     fi
     if render_template "$pin" "$TMP/expected.yml" "$cctx"; then
       cmp -s "$TMP/expected.yml" "$caller" || flag caller-differs "$CALLER_REL differs from templates/ci-gate-caller.yml at its own pin ${pin:0:12}"
