@@ -158,6 +158,11 @@ jobs:
           ctx_re='^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$'
           [[ ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] \
             || { echo "::error::context input is empty or has unexpected characters"; exit 1; }
+          # Permanence guard: the gate name is exactly "CI / gate". Any variant
+          # (unspaced, half-spaced, hyphenated, wrong case) fails closed here,
+          # at the producer, instead of reappearing as a status somewhere.
+          [[ "$CONTEXT" == "CI / gate" ]] \
+            || { echo "::error::context must be exactly 'CI / gate' (got '$CONTEXT'); NO VERDICT WAS PRODUCED"; exit 1; }
           [[ "$TIMEOUT_MINUTES" =~ ^[1-9][0-9]*$ ]] \
             || { echo "::error::timeout_minutes must be a positive integer"; exit 1; }
           [[ "$WAIT_MINUTES" =~ ^[0-9]+$ && "$POLL_SECONDS" =~ ^[1-9][0-9]*$ ]] \
@@ -628,7 +633,7 @@ jobs:
         run: |
           set -uo pipefail
           ctx_re='^[A-Za-z0-9]([A-Za-z0-9._/-]| [A-Za-z0-9._/-]){0,127}$'
-          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request || $EVENT_NAME == merge_group ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re ]] || exit 0
+          [[ ( $EVENT_NAME == workflow_run || $EVENT_NAME == pull_request || $EVENT_NAME == merge_group ) && "$HEAD_SHA" =~ ^[0-9a-f]{40}$ && ${#CONTEXT} -le 128 && $CONTEXT =~ $ctx_re && "$CONTEXT" == "CI / gate" ]] || exit 0
           if [[ "$EVENT_NAME" == merge_group ]]; then
             [[ "$QUEUE_ACTION" == checks_requested && "$HEAD_SHA" == "$EVENT_SHA" && "$QUEUE_HEAD_REF" == refs/heads/gh-readonly-queue/*
                && -n "$DEFAULT_BRANCH" && "$QUEUE_BASE_REF" == "refs/heads/$DEFAULT_BRANCH" ]] || exit 0
