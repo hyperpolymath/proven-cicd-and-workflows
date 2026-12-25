@@ -113,9 +113,18 @@ standard of evidence: an uncredited success blocks, where a verified advisory
 failure does not.
 
 Not proved, and still trusted: that the registry lists every check that matters,
-that receipts are honest, and equality on whatever type is used for names. No
-adapter produces these receipts yet and nothing calls `judge`; this is a model
-with compiler controls, not a gate.
+that receipts are honest, and equality on whatever type is used for names.
+
+`registry-judge` makes `judge` usable from a workflow. A verdict job passes it a
+registry of job ids, its own `needs` context and the commit. How each job ended
+is read from `needs.<job>.result`, which GitHub writes, so a job switched off
+with `if: false` is `Skipped` and blocks. The job's outputs supply only `items`,
+`control` and `revision`. A job that reports but is not declared also blocks,
+which catches a line lost from the registry. The reader (`Assurance.Needs`) is
+total but no theorem covers it; `tests/registry-judge.sh` exercises it.
+
+It cannot vouch for the verdict job itself. If that job is switched off, GitHub
+reports it as skipped, which counts as passing.
 
 == Open assurance obligations
 
