@@ -375,7 +375,7 @@ jobs:
                 return 2
               fi
               # shellcheck disable=SC2034
-              API_ERR="HTTP $API_CODE"
+              API_ERR="HTTP $API_CODE from $method ${path%%\?*}"
               cat "$raw.err" >&2
               return 1
             done
@@ -500,10 +500,13 @@ jobs:
         # the SHA the caller pinned. Empty means the runner cannot say: fail, do not guess.
         run: |
           set -euo pipefail
+          # The failure step puts this one line in the status, so it says why. Never fails the step.
+          why() { printf '%s\n' "$1" > "${RUNNER_TEMP:-}/ci-gate-reason" 2>/dev/null || true; }
+          why 'reading the profile and scripts failed; see the run'
           [[ "$WF_REPO" =~ ^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$ && "${WF_REPO#*/}" != . && "${WF_REPO#*/}" != .. ]] \
-            || { echo "::error::job.workflow_repository is empty or malformed ('$WF_REPO'); no profile can be pinned. NO CHECK WAS PERFORMED."; exit 1; }
+            || { why 'job.workflow_repository is empty or malformed'; echo "::error::job.workflow_repository is empty or malformed ('$WF_REPO'); no profile can be pinned. NO CHECK WAS PERFORMED."; exit 1; }
           [[ "$WF_SHA" =~ ^[0-9a-f]{40}$ ]] \
-            || { echo "::error::job.workflow_sha is empty or not a 40-hex commit ('$WF_SHA'); no profile can be pinned. NO CHECK WAS PERFORMED."; exit 1; }
+            || { why 'job.workflow_sha is empty or not a commit'; echo "::error::job.workflow_sha is empty or not a 40-hex commit ('$WF_SHA'); no profile can be pinned. NO CHECK WAS PERFORMED."; exit 1; }
           suite="$RUNNER_TEMP/ci-gate-suite"
           rm -rf "$suite"; mkdir -p "$suite/scripts" "$suite/profiles/ci-gate"
           # One shallow git fetch of the suite commit replaces seven contents-API reads, so the
@@ -520,15 +523,15 @@ jobs:
             echo "::notice::could not git-fetch $WF_REPO@$WF_SHA; reading the suite through the contents API"
           fi
           fetch() { # <path in the suite> [<destination under $suite>] [quiet] -> the file under $suite; refuses an empty file
-            local dst=${2:-$1} quiet=${3:-}
+            local dst=${2:-$1} quiet=${3:-} from err="$RUNNER_TEMP/ci-gate-fetch.err"
             if [[ "$via" == git ]]; then
-              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$dst" 2>/dev/null \
-                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
+              from="git blob $1"
+              git -C "$src" cat-file blob "$WF_SHA:$1" > "$suite/$dst" 2> "$err"
             else
-              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$dst" 2>/dev/null \
-                || { [[ -n $quiet ]] || echo "::error::could not read $1 from $WF_REPO@$WF_SHA"; return 1; }
-            fi
-            [[ -s "$suite/$dst" ]] || { [[ -n $quiet ]] || echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; return 1; }
+              from="GET repos/$WF_REPO/contents/$1"
+              gh api -H 'Accept: application/vnd.github.raw+json' "repos/$WF_REPO/contents/$1?ref=$WF_SHA" > "$suite/$dst" 2> "$err"
+            fi || { [[ -n $quiet ]] || { why "cannot read $1@${WF_SHA:0:8}: $(head -n 1 "$err")"; echo "::error::could not read $1 from $WF_REPO@$WF_SHA ($from): $(cat "$err")"; }; return 1; }
+            [[ -s "$suite/$dst" ]] || { [[ -n $quiet ]] || { why "$1@${WF_SHA:0:8} is empty"; echo "::error::$1 at $WF_REPO@$WF_SHA is empty"; }; return 1; }
           }
           fetch scripts/ci-gate-verdict.sh
           fetch scripts/validate-ci-gate-profile.sh
@@ -562,21 +565,32 @@ jobs:
           profile_path="profiles/ci-gate/$REPO.json"
           if ! fetch "$profile_path" "$profile_dst" quiet; then
             rm -f "$suite/$profile_dst"
-            listing=$(profile_list) || { echo "::error::could not list profiles/ci-gate at $WF_REPO@$WF_SHA; the gate fails closed without a profile for $REPO."; exit 1; }
+            listing=$(profile_list) || { why "cannot list profiles/ci-gate@${WF_SHA:0:8}; see the run"; echo "::error::could not list profiles/ci-gate at $WF_REPO@$WF_SHA; the gate fails closed without a profile for $REPO."; exit 1; }
             matches=$(LC_ALL=C awk -v want="${REPO,,}.json" 'tolower($0) == want' <<<"$listing")
             case $(grep -c . <<<"$matches") in
-              0) echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1 ;;
+              0) why "no profile $profile_path at suite@${WF_SHA:0:8}; add it or re-pin"
+                 echo "::error::no CI/gate profile for $REPO at $WF_REPO@$WF_SHA; add profiles/ci-gate/$REPO.json to the suite. The gate fails closed without one."; exit 1 ;;
               1) profile_path="profiles/ci-gate/$matches"
                  fetch "$profile_path" "$profile_dst" || { echo "::error::could not read $profile_path from $WF_REPO@$WF_SHA"; exit 1; }
                  echo "::notice::profile for $REPO matched $profile_path case-insensitively" ;;
-              *) echo "::error::ambiguous profile for $REPO at $WF_REPO@$WF_SHA: $(tr '\n' ' ' <<<"$matches")differ only in case; keep exactly one. The gate fails closed."; exit 1 ;;
+              *) why "ambiguous profile: $(tr '\n' ' ' <<<"$matches")at suite@${WF_SHA:0:8}"
+                 echo "::error::ambiguous profile for $REPO at $WF_REPO@$WF_SHA: $(tr '\n' ' ' <<<"$matches")differ only in case; keep exactly one. The gate fails closed."; exit 1 ;;
             esac
           fi
           echo "suite=$suite" >> "$GITHUB_ENV"
           echo "Profile for $REPO read from $WF_REPO@$WF_SHA (via $via)"
       - name: Validate the profile
         if: ${{ env.RERUN_ONLY != 'true' }}
-        run: bash "$suite/scripts/validate-ci-gate-profile.sh" "$suite/profiles/ci-gate/$REPO.json" "$REPO" "$CONTEXT"
+        env:
+          WF_SHA: ${{ job.workflow_sha }}
+        run: |
+          set -uo pipefail
+          out=$(bash "$suite/scripts/validate-ci-gate-profile.sh" "$suite/profiles/ci-gate/$REPO.json" "$REPO" "$CONTEXT" 2>&1); rc=$?
+          printf '%s\n' "$out"
+          ((rc == 0)) && exit 0
+          printf 'profile %s.json@%s: %s\n' "$REPO" "${WF_SHA:0:8}" "$(tail -n 1 <<<"$out")" > "$RUNNER_TEMP/ci-gate-reason" || true
+          echo "::error::invalid CI/gate profile profiles/ci-gate/$REPO.json at suite@$WF_SHA"
+          exit "$rc"
       - name: Evaluate the commit and publish the status
         id: publish
         if: ${{ env.RERUN_ONLY != 'true' }}
@@ -595,6 +609,7 @@ jobs:
         # AGENTS MUST NEVER APPLY THE APPROVAL LABEL (docs/CI-GATE.adoc, "Tamper guard").
         run: |
           set -euo pipefail
+          echo 'the publisher stopped before a verdict; see the run' > "$RUNNER_TEMP/ci-gate-reason" || true
           if [[ "$EVENT_NAME" == workflow_run ]]; then
             SUITE="$suite" WORK="$RUNNER_TEMP/ci-gate-work" WAIT_SECONDS=0 bash "$suite/scripts/ci-gate-publish.sh"
           elif [[ "$EVENT_NAME" == pull_request || "$EVENT_NAME" == merge_group ]]; then
@@ -626,5 +641,8 @@ jobs:
           [[ -f ${CI_GATE_STATUS_LIB:-} ]] || { echo "::warning::the status writer was not written; no failure status"; exit 0; }
           # shellcheck source=/dev/null
           source "$CI_GATE_STATUS_LIB"
-          post_status failure "ci-gate could not produce a verdict (profile or API error); see the run" \
+          desc='ci-gate could not produce a verdict (profile or API error); see the run'
+          why=$(head -n 1 "${RUNNER_TEMP:-}/ci-gate-reason" 2>/dev/null | tr -d '\000-\037\177')
+          [[ -z $why ]] || desc="ci-gate: $why"
+          post_status failure "$desc" \
             || echo "::warning::could not publish the failure status either"

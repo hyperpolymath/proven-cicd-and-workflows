@@ -3,6 +3,40 @@
 
 == Unreleased
 
+=== Fixed: a failed CI gate status says why (2026-12-25)
+
+* The failure step used to write one generic line for every cause. It now writes `ci-gate: <reason>`: the profile path
+  and suite commit that have no profile, the suite file that could not be read, or the validator's message.
+* A refused API read names the HTTP status, method and endpoint in the status.
+* A consumer gets the new text only after it re-pins: an older pin keeps the generic line. The job log of the step
+  "Read the profile and the verdict scripts" already names the cause there.
+
+=== Added: the umbrella provisions Idris2 (2026-12-25)
+
+* `scripts/proven-install-idris2.sh` builds Idris2 0.8.0 from a pinned commit; an unpinned version is refused.
+* `proven.yml` gains the `idris2_version` input (default `0.8.0`) and runs the script in any category job that covers
+  Idris2.
+* `proven-run.sh` counts an `idris2` lane by the `ptb: N passed, M failed` summary: at least one test, none failed.
+* A consumer's `idris2` waivers can be removed once it pins a commit with this change.
+
+=== Added: the label path of the gate is tested end to end (2026-12-25)
+
+* `tests/ci-gate.sh` drives the real sweep, publisher and tamper guard together: a pull request that touches a gate
+  file is refused, the owner's label turns the same commit green, and a label that is withdrawn, older than the newest
+  commit or from someone who is not an admin does not. Five weakened copies of the scripts must each fail a case.
+* `docs/CI-GATE.adoc`: the label path has been seen live on #276 (refused, labelled by the owner, green). No gate
+  script or workflow changes.
+
+=== Added: `registry-judge`, the declared-check judge as a program (2026-12-25)
+
+* `registry-judge REGISTRY NEEDS_JSON SUBJECT_SHA` applies `Assurance.Registry.judge` to a verdict job's own `needs`
+  context. Exit 0 when every declared check counts, 1 when one does not or an undeclared job reported, 2 for malformed
+  input. It prints a reason for each check.
+* Shipped as generated C in `dist/registry-judge/`, built with `scripts/build-registry-judge.sh` (gcc and libgmp only) on
+  the RefC runtime already vendored for the lock verdict.
+* `tests/registry-judge.sh`: 26 cases on the shipped build, after checking that the C is the output of the source.
+* The kernel, its theorems, the GitHub bridge and every action are unchanged. No consumer uses it yet.
+
 === Added: the verdict kernel can judge against declared checks (2026-12-23)
 
 * `src/Assurance/Registry.idr`: `judge` takes a registry of declared checks and the receipts that arrived, and applies
