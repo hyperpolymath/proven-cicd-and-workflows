@@ -3,6 +3,12 @@
 
 == Unreleased
 
+=== Changed: the gate-name lint is bash (2026-12-25)
+
+* `scripts/check-gate-name.py` is replaced by `scripts/check-gate-name.sh` (bash and `jq`); estate policy bans Python.
+  A missing path is now an error instead of passing with nothing checked.
+* `tests/check-gate-name.sh` runs it in the hygiene controls.
+
 === Fixed: a caller cannot be rendered or pass `check` with a name its pinned gate refuses (2026-12-25)
 
 * At a pin whose reusable accepts only `CI / gate`, `ci-gate-caller.sh render --context CI/gate` is refused and `check`
