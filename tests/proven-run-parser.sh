@@ -31,5 +31,16 @@ check 1 shell 'echo ok\n'
 check 0 zig 'Build Summary: 3/3 steps succeeded; 2/2 tests passed\n'
 check 1 zig 'Build Summary: 3/3 steps succeeded\n'
 check 1 weirdlang 'ok - x\n'
+# idris2: only the ptb summary counts, and every such line must be nonzero and clean.
+check 0 idris2 'ptb: 3 passed, 0 failed\n'
+check 0 idris2 '1/1: Building Main (Main.idr)\nptb: 12 passed, 0 failed\n'
+check 1 idris2 'ptb: 0 passed, 0 failed\n'                                  # zero tests
+check 1 idris2 'ptb: 3 passed, 1 failed\n'                                  # failed count
+check 1 idris2 'ptb: 3 passed, 10 failed\n'
+check 1 idris2 'ptb: 3 passed, 0 failed\nptb: 0 passed, 0 failed\n'        # a second, empty suite
+check 1 idris2 'ptb: 3 passed\n'                                            # malformed
+check 1 idris2 'ptb: three passed, 0 failed\n'
+check 1 idris2 'note ptb: 3 passed, 0 failed\n'
+check 1 idris2 'All 29 modules ran. Type-level proofs typechecked; execution checks passed\n'
 echo "proven-run-parser: $n checks"
 (( fail == 0 )) && echo "ok - proven-run-parser: every parser check passed"; exit "$fail"

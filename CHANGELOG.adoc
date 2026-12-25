@@ -3,6 +3,14 @@
 
 == Unreleased
 
+=== Added: the umbrella provisions Idris2 (2026-12-25)
+
+* `scripts/proven-install-idris2.sh` builds Idris2 0.8.0 from a pinned commit; an unpinned version is refused.
+* `proven.yml` gains the `idris2_version` input (default `0.8.0`) and runs the script in any category job that covers
+  Idris2.
+* `proven-run.sh` counts an `idris2` lane by the `ptb: N passed, M failed` summary: at least one test, none failed.
+* A consumer's `idris2` waivers can be removed once it pins a commit with this change.
+
 === Added: the label path of the gate is tested end to end (2026-12-25)
 
 * `tests/ci-gate.sh` drives the real sweep, publisher and tamper guard together: a pull request that touches a gate
