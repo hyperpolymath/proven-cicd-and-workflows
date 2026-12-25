@@ -18,6 +18,10 @@ on:
       - "tests/assurance-kernel.sh"
       - "src/Proven/**"
       - "proven-lock.ipkg"
+      - "registry-judge.ipkg"
+      - "scripts/build-registry-judge.sh"
+      - "tests/registry-judge.sh"
+      - "dist/registry-judge/**"
       - "scripts/extract-lock-facts.sh"
       - "tests/proven-lock.sh"
       - "tests/proven-lock-proofs.sh"
@@ -96,6 +100,8 @@ jobs:
           echo "$HOME/.idris2/bin" >> "$GITHUB_PATH"
       - name: Compile model and reject contradictory proof
         run: bash tests/assurance-kernel.sh
+      - name: Declared-check judge (shipped C is the source above; its gcc build passes the fixture corpus)
+        run: bash tests/registry-judge.sh --require-idris
       - name: Lock kernel proofs and counterfeit-certificate controls
         run: bash tests/proven-lock-proofs.sh
       - name: Lock kernel fixture corpus and this repository's own lock

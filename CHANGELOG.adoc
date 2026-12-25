@@ -11,6 +11,16 @@
 * `docs/CI-GATE.adoc`: the label path has been seen live on #276 (refused, labelled by the owner, green). No gate
   script or workflow changes.
 
+=== Added: `registry-judge`, the declared-check judge as a program (2026-12-25)
+
+* `registry-judge REGISTRY NEEDS_JSON SUBJECT_SHA` applies `Assurance.Registry.judge` to a verdict job's own `needs`
+  context. Exit 0 when every declared check counts, 1 when one does not or an undeclared job reported, 2 for malformed
+  input. It prints a reason for each check.
+* Shipped as generated C in `dist/registry-judge/`, built with `scripts/build-registry-judge.sh` (gcc and libgmp only) on
+  the RefC runtime already vendored for the lock verdict.
+* `tests/registry-judge.sh`: 26 cases on the shipped build, after checking that the C is the output of the source.
+* The kernel, its theorems, the GitHub bridge and every action are unchanged. No consumer uses it yet.
+
 === Added: the verdict kernel can judge against declared checks (2026-12-23)
 
 * `src/Assurance/Registry.idr`: `judge` takes a registry of declared checks and the receipts that arrived, and applies
