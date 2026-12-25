@@ -218,6 +218,24 @@ OWNER/NAME]` writes nothing and exits non-zero on drift: a caller that differs f
 its own pinned SHA, a pin that is not 40-hex, a missing or extra lock entry, or a leftover guard
 caller. It needs Go yq v4; `tests/ci-gate-caller.sh` covers both modes offline.
 
+=== A consumer's own test of its caller
+
+A consumer must not copy the caller's expected shape into its own tests: the copy goes stale at the next re-pin. It runs
+`check` from the suite *at its own pin*, so the checker and the template are always the same commit:
+
+[source,bash]
+----
+pin=$(grep -oE 'ci-gate\.yml@[0-9a-f]{40}' .github/workflows/ci-gate.yml | cut -d@ -f2 | sort -u)
+suite=$(mktemp -d)
+git init -q "$suite"
+git -C "$suite" fetch -q --depth 1 --no-tags https://github.com/hyperpolymath/proven-cicd-and-workflows "$pin"
+git -C "$suite" checkout -q FETCH_HEAD
+bash "$suite/scripts/ci-gate-caller.sh" check --suite "$suite" --checkout . --repo "$GITHUB_REPOSITORY"
+----
+
+It needs network access, `jq` and mikefarah `yq` v4 (both on GitHub's Ubuntu runners). It runs code from the pinned
+commit, which the gate jobs already trust. An empty or ambiguous `pin` makes the fetch fail, so the test fails closed.
+
 == What the owner must do once per repository
 
 . Merge the pull request that adds the gate. The `gate-pr` job posts the status on it, so no ruleset edit is needed. If the pull request also touches gate files, the guard (once on main) will ask for the label.

@@ -1118,7 +1118,7 @@ early() { # [VAR=value ...] -> RC, EOUT; the workflow's early pending step for a
     REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate SERVER_URL=https://github.com RUN_ID=1 "$@" bash "$WORK/early.sh" 2>&1); RC=$?
 }
 fallback() { # [VAR=value ...] -> RC, EOUT; the workflow's failure fallback step
-  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run REPO=example/repo HEAD_SHA="$SHA" CONTEXT=CI/gate \
+  EOUT=$(env "${RLENV[@]}" API_CACHE="$(mktemp -d "$WORK/cache.XXXXXX")" EVENT_NAME=workflow_run REPO=example/repo HEAD_SHA="$SHA" CONTEXT='CI / gate' \
     SERVER_URL=https://github.com RUN_ID=1 "$@" bash "$WORK/fallback.sh" 2>&1); RC=$?
 }
 attempts() { grep -c . "$FAKEGH/attempts.log" 2>/dev/null || echo 0; }
@@ -1181,12 +1181,14 @@ echo "-- the failure fallback step --"
 FB='ci-gate could not produce a verdict (profile or API error); see the run'
 pubreset; printf '%s\n' "$RETRY_3" > "$FAKEGH/ratelimit"; fallback
 chk "fallback: rate limited once, then the failure is written" "$RC/$(attempts)/$(sleeps)/$(cut -f1 "$FAKEGH/posts.log")" "0/2/3/failure"
-pubreset; printf '%s\tCI/gate\tfailure\t%s\n' "$SHA" "$FB" > "$FAKEGH/status.log"; fallback
+pubreset; printf '%s\tCI / gate\tfailure\t%s\n' "$SHA" "$FB" > "$FAKEGH/status.log"; fallback
 chk "fallback: the same failure already stands: skipped" "$RC/$(attempts)/$(grep -c 'write skipped' <<<"$EOUT")" "0/0/1"
 pubreset; for _ in 1 2 3 4 5; do echo "$RETRY_3"; done > "$FAKEGH/ratelimit"; fallback
 chk "fallback: exhausted, it warns and the step still ends" "$RC/$(attempts)/$(grep -c 'could not publish the failure status either' <<<"$EOUT")/$(grep -c 'rate limited, no verdict' <<<"$EOUT")" "0/5/1/1"
 pubreset; fallback EVENT_NAME=schedule
 chk "fallback: a sweep event writes nothing" "$RC/$(attempts)" "0/0"
+pubreset; fallback CONTEXT=CI/gate
+chk "fallback: a refused name writes no status at all" "$RC/$(attempts)" "0/0"
 
 echo "-- the publisher (verdict writes) --"
 pubreset; snap 1 "$DONE"; printf '%s\n' "$RETRY_3" > "$FAKEGH/ratelimit"; : > "$FAKEGH/rl.sleeps"
@@ -1652,11 +1654,12 @@ step_script() { # <file> <step name prefix> -> the step's run: block, de-indente
 step_script "$WORKFLOW" "Refuse anything but a workflow_run" > "$WORK/refuse.sh"
 [ -s "$WORK/refuse.sh" ] && ok "extracted the workflow's validation step" || bad "could not extract the validation step"
 refuse() { # VAR=value ... -> RC; defaults: a valid pull_request
-  env EVENT_NAME=pull_request HEAD_SHA="$(printf 'b%.0s' $(seq 40))" REPO=example/repo CONTEXT=CI/gate TIMEOUT_MINUTES=180 \
+  env EVENT_NAME=pull_request HEAD_SHA="$(printf 'b%.0s' $(seq 40))" REPO=example/repo CONTEXT='CI / gate' TIMEOUT_MINUTES=180 \
     WAIT_MINUTES=30 POLL_SECONDS=20 QUIET_SECONDS=30 "$@" bash "$WORK/refuse.sh" > /dev/null 2>&1
   RC=$?
 }
 refuse; chk "the default inputs are accepted" "$RC" 0
+for c in CI/gate 'CI/ gate' 'ci / gate' CI-gate; do refuse CONTEXT="$c"; chk "the workflow refuses the name '$c'" "$RC" 1; done
 refuse REPO=example/.github; chk "the workflow accepts example/.github" "$RC" 0
 refuse REPO=example/.github-private; chk "the workflow accepts a leading-dot name with more" "$RC" 0
 refuse REPO=o/r.js; chk "the workflow accepts a dot inside a name" "$RC" 0
