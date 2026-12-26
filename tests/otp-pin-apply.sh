@@ -51,9 +51,10 @@ if same; then ok "idempotent"; else bad "second apply changed files"; fi
 
 # negative NAME: after a mutation, apply must fail, say UNKNOWN and write nothing.
 negative() {
+    local name=$1
     resnap
-    run 1 "$1" --apply "$t/r"
-    if grep -q '^UNKNOWN' "$t/log" && same; then ok "$1: named, nothing written"; else bad "$1: not named, or wrote"; fi
+    run 1 "$name" --apply "$t/r"
+    if grep -q '^UNKNOWN' "$t/log" && same; then ok "$name: named, nothing written"; else bad "$name: not named, or wrote"; fi
 }
 fresh; sed -i "s/otp-version: '27.3.4.19'/otp-version: \"27.3.4.19\"/" "$t/r/.github/workflows/dogfood-gate.yml"
 negative "double-quoted version"

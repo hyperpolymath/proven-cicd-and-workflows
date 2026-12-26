@@ -50,6 +50,7 @@ while IFS= read -r -d '' file; do
                     touched=1
                     continue
                 fi ;;
+            *) ;; # any other file: the line is UNKNOWN below
         esac
         printf 'UNKNOWN\t%s:%d\t%s\n' "$rel" "$n" "$line"
         unknown=1
