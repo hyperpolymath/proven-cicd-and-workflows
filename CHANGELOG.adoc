@@ -3,6 +3,11 @@
 
 == Unreleased
 
+=== Fixed: the coverage collector and the toolchain pin move to OTP 27.3.4.21 (2026-12-26)
+
+* OTP 27.3.4.19 miscompiles Hypatia and the VM segfaults (CVE-2026-133560; standards#1900).
+* A stamped copy keeps its own `PROVEN_COV_OTP_VERSION`, because the line is `local-next`: edit it in each consumer.
+
 === Changed: the gate-name lint is bash (2026-12-25)
 
 * `scripts/check-gate-name.py` is replaced by `scripts/check-gate-name.sh` (bash and `jq`); estate policy bans Python.
