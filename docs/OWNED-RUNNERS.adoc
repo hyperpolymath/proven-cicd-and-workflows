@@ -136,7 +136,7 @@ job on `ubuntu-24.04` passes.
 | Node.js | coverage judgement
 | gcc/cc, make, just | build steps and recipes
 | Zig (`goto-bus-stop/setup-zig`) | Zig gate and FFI scope
-| Erlang/OTP 27.3.4.19 and Elixir (`erlef/setup-beam`) | coverage oracle
+| Erlang/OTP 27.3.4.21 and Elixir (`erlef/setup-beam`) | coverage oracle
 | opam, Rocq (`coqc`), Agda, Idris2, Lean/elan, TLA+, SPARK/gnatprove, Creusot | the language gates (`*-gate.yml`), which fetch and verify their own pinned toolchains at run time; the image needs only what they assume (sudo `apt-get` in the Creusot gate, network egress to the pin sources)
 | gitleaks | secret-scanner jobs
 |===

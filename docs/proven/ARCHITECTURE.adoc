@@ -17,7 +17,7 @@ below exists.
 
 Standing estate rulings that bound it: ADR 0003 and R1 (the squabbler is the
 first-line fixer, Hypatia directs referrals), R2 (OTP 27.3.4.19 until
-hypatia#1062), R4 (per-repository order: pins and lock, then the template wave,
+hypatia#1062; since standards#1900 the pin is 27.3.4.21), R4 (per-repository order: pins and lock, then the template wave,
 then Dependabot rebases), R12 (only the squabbler owner changes rulesets), and
 V9 (new ids are minted through chora-registry).
 
@@ -319,7 +319,7 @@ Each policy below becomes registry rules with fixtures, one PR per topic:
   themselves live in the consumer repositories and are not checked here.
 * *Concurrency.* WF021 wins over WH007, and publishers never set
   `cancel-in-progress`.
-* *Toolchain pins in one file:* OTP 27.3.4.19 (R2), Bun 1.4.2, Nickel 1.18.0
+* *Toolchain pins in one file:* OTP 27.3.4.21 (standards#1900), Bun 1.4.2, Nickel 1.18.0
   and yq v4.53.3.
   The file is `proven/pins/toolchain.tsv`. `tests/toolchain-pins.sh` checks its
   shape and that every stamped template that sets a pinned tool's env var uses

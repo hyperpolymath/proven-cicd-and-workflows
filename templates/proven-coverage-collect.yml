@@ -37,7 +37,7 @@ jobs:
       # proven-cicd:local-next
       PROVEN_COV_RUST_PROVEN_FILTER: "prop_"
       # proven-cicd:local-next
-      PROVEN_COV_OTP_VERSION: "27.3.4.19"
+      PROVEN_COV_OTP_VERSION: "27.3.4.21"
       # proven-cicd:local-next
       PROVEN_COV_ELIXIR_VERSION: "1.19.4"
       # proven-cicd:local-next
