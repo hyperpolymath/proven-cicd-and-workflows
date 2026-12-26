@@ -34,6 +34,7 @@
         "templates/**",
         "scripts/proven-stamp.sh",
         "scripts/proven-coverage-collect.sh",
+        "scripts/otp-pin-apply.sh",
         "scripts/proven-shell-coverage.sh",
         "scripts/proven-coverage-gate.sh",
         "scripts/proven-coverage.sh",
@@ -99,6 +100,7 @@
         "templates/**",
         "scripts/proven-stamp.sh",
         "scripts/proven-coverage-collect.sh",
+        "scripts/otp-pin-apply.sh",
         "scripts/proven-shell-coverage.sh",
         "scripts/proven-coverage-gate.sh",
         "scripts/proven-coverage.sh",
@@ -208,6 +210,10 @@
         {
           # Toolchain pins live in one file, and stamped templates agree with it.
           run: "bash tests/toolchain-pins.sh && bash tests/toolchain-pins-controls.sh",
+        },
+        {
+          # The OTP pin applier: known shapes move, anything else fails loudly.
+          run: "bash tests/otp-pin-apply.sh",
         },
         {
           # The one map between Hypatia A5 ids and squabbler ids, and the
