@@ -3,8 +3,8 @@
 # profiles/independent-check/. Started by hand. It blocks nothing, comments nowhere, sets no status
 # and runs on no schedule (docs/INDEPENDENT-CHECK.adoc).
 #
-# The job `change` runs the code of the pull request. It has no token, no secret and no cache, and
-# the other jobs take nothing from it but its two reports, which `report` reads as data.
+# The jobs `change` and `breakages` run the code of the pull request. They have no secret and no
+# cache, and the other jobs take nothing from them but their reports, which `report` reads as data.
 name: Independent check (report only)
 on:
   workflow_dispatch:
@@ -90,9 +90,52 @@ jobs:
             ${{ runner.temp }}/out/hunt.report.json
             ${{ runner.temp }}/out/logs
           if-no-files-found: warn
+  breakages:
+    name: Break the fix (${{ matrix.share }}/4)
+    needs: facts
+    # The same rule as for the job `change`: this runs the code of the pull request.
+    if: vars.ESTATE_RUNNER == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4]
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
+    timeout-minutes: 120
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: facts
+          path: ${{ runner.temp }}/out
+      - name: Install the pinned cargo-mutants
+        run: |
+          set -euo pipefail
+          bash scripts/independent-check-tool.sh "$RUNNER_TEMP/bin"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Undo each part, then make small changes
+        env:
+          SHARE: ${{ matrix.share }}
+          CHECK_MINUTES: '100' # less than the time of the job, so that a slow run still reports
+        run: |
+          set -euo pipefail
+          rm -f "$RUNNER_TEMP"/out/*.report.json
+          bash scripts/independent-check-clone.sh "$RUNNER_TEMP/out" "$RUNNER_TEMP/clone"
+          bash scripts/independent-check.sh breakages "$RUNNER_TEMP/clone" "$RUNNER_TEMP/out" "$SHARE/4"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: breakages-${{ matrix.share }}
+          path: |
+            ${{ runner.temp }}/out/breakages.${{ matrix.share }}.report.json
+            ${{ runner.temp }}/out/logs-breakages.${{ matrix.share }}
+          if-no-files-found: warn
   report:
     name: Report
-    needs: [facts, change]
+    needs: [facts, change, breakages]
     if: always()
     runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 10
@@ -111,7 +154,8 @@ jobs:
           set -euo pipefail
           mkdir "$RUNNER_TEMP/out"
           # Each report comes only from the job that owns it: the change cannot replace the other two.
-          for f in facts/ci facts/locked change/tests change/hunt; do
+          for f in facts/ci facts/locked change/tests change/hunt \
+            breakages-1/breakages.1 breakages-2/breakages.2 breakages-3/breakages.3 breakages-4/breakages.4; do
             if [[ -f $RUNNER_TEMP/in/$f.report.json ]]; then cp "$RUNNER_TEMP/in/$f.report.json" "$RUNNER_TEMP/out/"; fi
           done
           rc=0; bash scripts/independent-check.sh report "$RUNNER_TEMP/out" > "$RUNNER_TEMP/report.md" || rc=$?

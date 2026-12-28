@@ -6,12 +6,14 @@
 # Usage: independent-check.sh facts  OWNER/REPO PR OUT        identity of the change, and what CI did
 #        independent-check.sh static CLONE OUT                 ci_ran and locked: runs no project code
 #        independent-check.sh run    CLONE OUT                 new_tests and counterexamples: RUNS THE CHANGE
+#        independent-check.sh breakages CLONE OUT [K/N]      breaks each part of the fix, one at a time: RUNS THE CHANGE
 #        independent-check.sh report OUT                       combine; exit 0 pass, 1 fail, 3 not checked, 4 needs sign-off
 #
 # The steps are apart so that a workflow can run the change's own code in a job of its own, with no
 # token, and judge the rest somewhere that code cannot reach.
 # CLONE is a full clone that holds both commits. OUT receives change.json, ci-facts.json and *.report.json.
 # Environment: CHECK_HEAD, CHECK_BASE  replay other commits than the pull request's own (full ids)
+#              CHECK_MINUTES           time for `breakages` (default 60); what is left over is NOT CHECKED
 #              CHECK_NOW               the time to judge "recent" by (default: now, UTC)
 # Exit 2: a step did not do its work. It writes no report then, and `report` says NOT CHECKED.
 set -euo pipefail
@@ -107,11 +109,24 @@ run() {
   return "$rc"
 }
 
+breakages() {
+  clone=$1 out=$2; load "$out"; bin
+  local rc=0 work share=${3:-1/1}
+  [[ $share =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || die "a share is K/N, not $share"
+  work=$(mktemp -d "${CHECK_WORK:-${TMPDIR:-/tmp}}/independent-check.XXXXXX")
+  # shellcheck disable=SC2064 # expand now: the names are local
+  trap "rm -rf '$work'" EXIT
+  unset GH_TOKEN GITHUB_TOKEN
+  check "breakages.${share%/*}" breakages --config "$config" --repo "$clone" --base "$base" --head "$head" --work "$work/b" \
+    --shard "$share" --minutes "${CHECK_MINUTES:-60}" || rc=2
+  mkdir -p "$out/logs-breakages.${share%/*}"; cp "$work"/b/*.log "$work"/b/*.diff "$work"/b/mutants/mutants.out/*.{json,txt} "$out/logs-breakages.${share%/*}/" 2> /dev/null || true
+  return "$rc"
+}
+
 report() {
   bin
   local files=()
   shopt -s nullglob; files=("$1"/*.report.json)
-  ((${#files[@]})) || die "no report in $1"
   "$BIN" combine "${files[@]}"
 }
 
@@ -120,6 +135,7 @@ case ${1:-}:$# in
   facts:4) command -v gh > /dev/null || die 'gh is required'; facts "$2" "$3" "$4" ;;
   static:3) static "$2" "$3" ;;
   run:3) run "$2" "$3" ;;
+  breakages:3 | breakages:4) breakages "$2" "$3" "${4:-1/1}" ;;
   report:2) report "$2" ;;
-  *) sed -n '5,17s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
+  *) sed -n '5,19s/^# \{0,1\}//p' "${BASH_SOURCE[0]}" >&2; exit 2 ;;
 esac
