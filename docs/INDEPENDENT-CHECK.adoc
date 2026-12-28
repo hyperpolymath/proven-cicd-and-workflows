@@ -59,6 +59,9 @@ bash scripts/independent-check.sh report out
 `run` executes the code under review. Use it only on a machine that holds nothing secret. In the workflow it has a job of
 its own, with no secret and only read access to public contents.
 
+That job runs only on GitHub-hosted runners. If `ESTATE_RUNNER` is set, it is skipped and its two reports are `NOT CHECKED`,
+because code from a fork must never run on owned hardware (`docs/OWNED-RUNNERS.adoc`).
+
 == Adding a project
 
 Add `profiles/independent-check/<owner>/<repo>.json`, and a hunt next to it if you have one. Both live here, so a pull

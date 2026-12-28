@@ -33,7 +33,7 @@ env:
 jobs:
   facts:
     name: Facts, locks and CI
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -59,7 +59,11 @@ jobs:
   change:
     name: Run the change
     needs: facts
-    runs-on: ubuntu-24.04
+    # Code from a fork must never run on owned hardware (docs/OWNED-RUNNERS.adoc), and a run started by
+    # hand does not say where the code is from. With owned runners on, this job is skipped and the
+    # report says NOT CHECKED.
+    if: vars.ESTATE_RUNNER == ''
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -90,7 +94,7 @@ jobs:
     name: Report
     needs: [facts, change]
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
     timeout-minutes: 10
     permissions:
       contents: read
