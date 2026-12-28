@@ -117,9 +117,15 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// The text of `path` at `rev`, or `None` when it is not UTF-8.
+pub fn text(repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+    let raw = git(repo, &["show", "--no-textconv", &format!("{rev}:{path}")])?;
+    Ok(String::from_utf8(raw).ok())
+}
+
 /// The text of `path` at `rev`; empty when it is not UTF-8.
 pub fn show(repo: &Path, rev: &str, path: &str) -> Result<String, String> {
-    Ok(String::from_utf8(git(repo, &["show", &format!("{rev}:{path}")])?).unwrap_or_default())
+    Ok(text(repo, rev, path)?.unwrap_or_default())
 }
 
 /// One changed file: `A`dded, `M`odified, `D`eleted or `T`ype-changed. Renames are read as a

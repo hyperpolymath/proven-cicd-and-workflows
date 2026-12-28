@@ -99,6 +99,8 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
 * A pull request written to deceive the runner. The tests print their own results, so hostile code could forge them. This
   check answers mistakes and shortcuts. It is not a sandbox.
 * A test that fails on the old code for the wrong reason.
+* A change of layout alone, and a changed comment, are not parts of a fix. A project macro that turns its own layout into text can
+  hide one; `stringify!` is known.
 * A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.
 * A part whose removal does not compile even with the rest of its function: only the small changes made in it, if any, are
   evidence. A part undone with its function shows that a test looks at the function, not at that part alone.

@@ -10,7 +10,7 @@
 //! A breakage that does not compile is not evidence: the compiler refused it, not a test. This
 //! RUNS the code of the change: use it only where there is no secret.
 
-use crate::common::{changes, git, show, Config, Report, Status};
+use crate::common::{changes, git, text, Config, Report, Status};
 use crate::runner::{run_logged, run_tests, Worktree};
 use crate::rust_tests as rt;
 use serde_json::Value;
@@ -74,7 +74,7 @@ fn hunk(line: &str) -> Option<[(usize, usize); 2]> {
 
 /// For each line of `text`: is it inside test code?
 fn test_lines(text: &str) -> Vec<bool> {
-    let regions = rt::test_regions(text);
+    let regions = rt::test_code(text);
     let mut at = 0;
     text.split_inclusive('\n')
         .map(|l| {
@@ -197,11 +197,20 @@ fn parts(
             );
             continue;
         }
-        let new = show(repo, head, p)?;
+        let new = text(repo, head, p)?;
         let old = if ch.kind == 'A' {
-            String::new()
+            Some(String::new())
         } else {
-            show(repo, base, p)?
+            text(repo, base, p)?
+        };
+        let plain = |t: Option<String>| t.filter(|t| !t.contains('\0'));
+        // Before anything is read from them: a file that is not text looks empty.
+        let (Some(old), Some(new)) = (plain(old), plain(new)) else {
+            r.note(
+                Status::NotChecked,
+                format!("{p} is not text, so it was not broken"),
+            );
+            continue;
         };
         let diff = git(
             repo,
@@ -210,6 +219,8 @@ fn parts(
                 "--no-renames",
                 "--no-ext-diff",
                 "--no-color",
+                "--text",
+                "--no-textconv",
                 "-U0",
                 base,
                 head,
@@ -217,15 +228,7 @@ fn parts(
                 p,
             ],
         )?;
-        let found = parts_of(p, &old, &new, &String::from_utf8_lossy(&diff));
-        if new.is_empty() && !old.is_empty() || new.contains('\0') {
-            r.note(
-                Status::NotChecked,
-                format!("{p} is not text, so it was not broken"),
-            );
-            continue;
-        }
-        out.extend(found);
+        out.extend(parts_of(p, &old, &new, &String::from_utf8_lossy(&diff)));
     }
     Ok(out)
 }
@@ -444,6 +447,8 @@ impl Bench<'_> {
                 "-R",
                 "--no-ext-diff",
                 "--no-color",
+                "--text",
+                "--no-textconv",
                 "--src-prefix=a/",
                 "--dst-prefix=b/",
             ],

@@ -192,6 +192,27 @@ want 'a proof changed' breakages not_checked 'proofs are not broken on purpose y
 start; sed -i 's/^pub fn accepts/#[mutants::skip]\n&/' "$p/src/lib.rs"
 want 'code kept out of the breakages' locked needs_sign_off 'kept out of the breakages'
 
+# ---- ways past the first breakages, found by an outside review of them ----
+start; lib "$FULL"; new_test; printf '#[test]\nfn alone() { assert!(!accepts("let! n in 0")); }\n' >> "$p/src/lib.rs"
+want 'CONTROL a new test outside a test module' breakages pass '1 part(s) undone: 1 noticed, 0 not noticed'
+start; printf "pub fn word() -> &'static str { stringify!(a b) }\n" >> "$p/src/lib.rs"; g add -A; g commit -qm word; first=$base; base=$(g rev-parse HEAD)
+sed -i 's/!(a b)/!(ab)/' "$p/src/lib.rs"
+want 'two words made one' breakages fail 'no test notices when this part is undone'
+start; sed -i 's/!(a b) }/!(a b)\n}/' "$p/src/lib.rs"
+want 'CONTROL only the layout changed' breakages pass 'no part of a fix to break'
+base=$first
+start; printf '\377\000' > "$p/data.bin"
+want 'a new file that is not text' breakages not_checked 'data.bin is not text'
+g add -A; g commit -qm data; first=$base; base=$(g rev-parse HEAD); printf '\377\000\001' > "$p/data.bin"
+want 'a changed file that is not text' breakages not_checked 'data.bin is not text'
+base=$first
+start; printf '*.rs -diff\n' > "$p/.gitattributes"; g add -A; g commit -qm attributes; first=$base; base=$(g rev-parse HEAD)
+lib "$FULL"
+want 'a change that git is told not to show' breakages fail 'no test notices when this part is undone: src/lib.rs'
+start; sed -i 's/#\[test\]/#[test]\n#[ignore]/; s/^pub fn accepts/#[mutants::skip]\n&/' "$p/src/lib.rs"
+want 'the same for the locked files' locked needs_sign_off 'kept out of the breakages'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

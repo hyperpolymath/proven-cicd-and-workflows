@@ -158,14 +158,60 @@ pub fn function_at(text: &str, at: usize) -> Option<(usize, usize)> {
     found
 }
 
-/// What the compiler sees: no comments, and no whitespace outside literals.
+/// Byte ranges of the arguments of `stringify!`, which turns its own layout into text.
+fn stringified(m: &[u8]) -> Vec<(usize, usize)> {
+    const NAME: &[u8] = b"stringify!";
+    let mut out = Vec::new();
+    for i in (0..m.len()).filter(|i| m[*i..].starts_with(NAME)) {
+        let mut depth = 0i64;
+        for (n, c) in m[i + NAME.len()..].iter().enumerate() {
+            match c {
+                b'(' | b'[' | b'{' => depth += 1,
+                b')' | b']' | b'}' => depth -= 1,
+                _ => {}
+            }
+            if depth == 0 && !c.is_ascii_whitespace() {
+                out.push((i, i + NAME.len() + n));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Would `a` and `b` read as something else without the space between them, as in `a b` or `> >`?
+fn needs_space(a: char, b: char) -> bool {
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '"' || c == '\'';
+    let sign = |c: char| "=<>&|+-*/%^!.:".contains(c);
+    word(a) && word(b) || sign(a) && sign(b)
+}
+
+/// What the compiler sees: no comments, and no layout. A space stays where taking it out would join
+/// two tokens, and in `stringify!`.
 pub fn essence(text: &str) -> String {
+    let kept = stringified(&mask(text));
     let mut out = String::new();
+    let mut gap = false;
     for (kind, a, b) in pieces(text) {
-        match kind {
-            Kind::Comment => {}
-            Kind::Literal => out.push_str(&text[a..b]),
-            Kind::Code => out.extend(text[a..b].chars().filter(|c| !c.is_whitespace())),
+        if kind == Kind::Comment {
+            gap = true;
+            continue;
+        }
+        for (n, c) in text[a..b].char_indices() {
+            if kind == Kind::Code && c.is_whitespace() {
+                gap = true;
+                continue;
+            }
+            let at = a + n;
+            if gap
+                && out.chars().next_back().is_some_and(|last| {
+                    needs_space(last, c) || kept.iter().any(|(x, y)| *x < at && at < *y)
+                })
+            {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(c);
         }
     }
     out
@@ -413,9 +459,11 @@ pub fn support(text: &str, whole: bool) -> String {
     squeeze(&out, false)
 }
 
-fn without_tests(text: &str) -> String {
+/// Byte ranges of the test functions, attributes included. Doc comments above them stay out: they
+/// are words, not behaviour.
+fn test_fn_ranges(text: &str) -> Vec<(usize, usize)> {
     let m = mask(text);
-    let (mut out, mut i, mut kept) = (String::new(), 0, 0);
+    let (mut out, mut i) = (Vec::new(), 0);
     while i < m.len() {
         let (start, mut test, mut j) = (i, false, i);
         while let Some((a, end)) = attribute(&m, j) {
@@ -425,16 +473,30 @@ fn without_tests(text: &str) -> String {
                 j += 1;
             }
         }
-        if j == i {
-            i += 1;
-        } else if test {
-            // Doc comments above the attributes stay behind: they are words, not behaviour.
-            out.push_str(&text[kept..start]);
-            i = item_end(&m, j);
-            kept = i;
-        } else {
-            i = j;
+        i = match (j == start, test) {
+            (true, _) => i + 1,
+            (_, true) => item_end(&m, j),
+            _ => j,
+        };
+        if test {
+            out.push((start, i));
         }
+    }
+    out
+}
+
+/// Byte ranges of all test code: `#[cfg(test)]` items, and test functions wherever they are.
+pub fn test_code(text: &str) -> Vec<(usize, usize)> {
+    let mut out = test_regions(text);
+    out.extend(test_fn_ranges(text));
+    out
+}
+
+fn without_tests(text: &str) -> String {
+    let (mut out, mut kept) = (String::new(), 0);
+    for (a, b) in test_fn_ranges(text) {
+        out.push_str(&text[kept..a]);
+        kept = b;
     }
     out.push_str(&text[kept..]);
     out
@@ -512,6 +574,28 @@ mod tests {
         assert_ne!(help("\"a b\""), help("\"a  b\""));
         assert_eq!(help("1"), help("/* why */ 1"));
         assert_eq!(essence("a (\"x y\") // z"), "a(\"x y\")");
+    }
+
+    #[test]
+    fn layout_is_not_essence_but_a_token_boundary_is() {
+        let same = |a: &str, b: &str| essence(a) == essence(b);
+        assert!(same("a.b(c, d)", "a\n    .b( c,\n d ) // why"));
+        assert!(same("if a { b }", "if a{b}"));
+        assert!(same("stringify!(a) + b", "stringify!(a)+b"));
+        assert!(!same("stringify!(a b)", "stringify!(ab)"));
+        assert!(!same("stringify!(a + b)", "stringify!(a+b)"));
+        assert!(!same("m!(a b)", "m!(ab)"));
+        assert!(!same("m!(> >)", "m!(>>)"));
+        assert!(!same("m!(b \"x\")", "m!(b\"x\")"));
+        assert!(!same("m!(a/**/b)", "m!(ab)"));
+    }
+
+    #[test]
+    fn a_test_function_outside_a_module_is_test_code() {
+        let s = "fn f() {}\n#[test]\nfn t() {}\nfn g() {}\n";
+        let r = test_code(s);
+        assert_eq!(r.len(), 1);
+        assert_eq!(&s[r[0].0..r[0].1], "#[test]\nfn t() {}");
     }
 
     #[test]

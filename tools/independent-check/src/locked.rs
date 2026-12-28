@@ -95,6 +95,8 @@ fn added_lines(repo: &Path, base: &str, head: &str, path: &str) -> Result<Vec<St
             "diff",
             "--no-renames",
             "--no-ext-diff",
+            "--text",
+            "--no-textconv",
             "-U0",
             base,
             head,
