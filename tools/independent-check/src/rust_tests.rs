@@ -141,6 +141,19 @@ fn squeeze(text: &str, comments: bool) -> String {
     out
 }
 
+/// What the compiler sees: no comments, and no whitespace outside literals.
+pub fn essence(text: &str) -> String {
+    let mut out = String::new();
+    for (kind, a, b) in pieces(text) {
+        match kind {
+            Kind::Comment => {}
+            Kind::Literal => out.push_str(&text[a..b]),
+            Kind::Code => out.extend(text[a..b].chars().filter(|c| !c.is_whitespace())),
+        }
+    }
+    out
+}
+
 /// The inline modules around byte `at`, such as `tests::deep`.
 fn module_path(m: &[u8], at: usize) -> String {
     let (mut out, mut i) = (Vec::new(), 0);
@@ -481,6 +494,7 @@ mod tests {
         let help = |s: &str| support(&format!("const S: &str = {s};"), true);
         assert_ne!(help("\"a b\""), help("\"a  b\""));
         assert_eq!(help("1"), help("/* why */ 1"));
+        assert_eq!(essence("a (\"x y\") // z"), "a(\"x y\")");
     }
 
     #[test]

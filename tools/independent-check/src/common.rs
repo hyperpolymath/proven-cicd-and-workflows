@@ -50,6 +50,8 @@ pub struct Report {
     pub check: &'static str,
     pub status: Status,
     pub notes: Vec<(Status, String)>,
+    /// Which share of the check this is, when it is shared out: `k` of `n`.
+    pub shard: Option<(usize, usize)>,
 }
 
 impl Report {
@@ -58,6 +60,7 @@ impl Report {
             check,
             status: Status::Pass,
             notes: Vec::new(),
+            shard: None,
         }
     }
     pub fn note(&mut self, status: Status, text: impl Into<String>) {
@@ -65,7 +68,7 @@ impl Report {
         self.notes.push((status, text.into()));
     }
     pub fn json(&self) -> Value {
-        json!({"check": self.check, "status": self.status.key(),
+        json!({"check": self.check, "status": self.status.key(), "shard": self.shard.map(|(k, n)| [k, n]),
                "notes": self.notes.iter().map(|(s, t)| json!({"status": s.key(), "text": t})).collect::<Vec<_>>()})
     }
 }

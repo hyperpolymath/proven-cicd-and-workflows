@@ -8,7 +8,7 @@ failure. This check puts the same questions to every proof or test change, and t
 *Nothing here is automatic.* Step 1 is a report that a person starts by hand. It blocks no merge, writes no status and
 posts no comment. It becomes automatic only when a later step is built, reviewed and switched on.
 
-== What step 1 checks
+== What it checks
 
 [cols="1,3,3"]
 |===
@@ -30,6 +30,13 @@ posts no comment. It becomes automatic only when a later step is built, reviewed
 | Runs the project's tests on the old code, on the old code with the new tests, and on the new code. A new test that also
   passes on the old code fails the check, unless its name or a comment on or in it says that it is a *control*.
 
+| `breakages`
+| Does a test notice when a part of the fix is broken on purpose?
+| Undoes each part of the change, one at a time, with the new tests in place. A part that no test misses fails the check.
+  Then `cargo-mutants` makes small changes inside each part. One that no test notices needs a person to look, because some
+  small changes alter nothing that matters (`standards`, ADVANCED-TESTING-POLICY: survivor triage). A breakage that does not
+  compile is not evidence. What does not run in time is `NOT CHECKED`.
+
 | `counterexamples`
 | Is there a program that breaks the claim?
 | Tries the programs of the project's hunt. Each has a twin that differs only in the word that makes the claim apply. The
@@ -38,7 +45,7 @@ posts no comment. It becomes automatic only when a later step is built, reviewed
 
 == The four results
 
-`PASS`, `FAIL`, `NOT CHECKED` and `NEEDS YOUR SIGN-OFF`. The combined result is the worst of the four reports, in the order
+`PASS`, `FAIL`, `NOT CHECKED` and `NEEDS YOUR SIGN-OFF`. The combined result is the worst of the five reports, in the order
 fail, not checked, needs sign-off, pass. A report that is missing or malformed counts as `NOT CHECKED`.
 
 Every proof or test change needs the owner's sign-off, new tests included (owner's decision, 28 December 2026). A
@@ -53,13 +60,15 @@ bash scripts/independent-check.sh facts  hyperpolymath/ephapax 457 out
 bash scripts/independent-check-clone.sh out clone
 bash scripts/independent-check.sh static clone out
 bash scripts/independent-check.sh run    clone out    # runs the code of the pull request
+bash scripts/independent-check-tool.sh bin          # the pinned cargo-mutants
+PATH=$PWD/bin:$PATH bash scripts/independent-check.sh breakages clone out   # runs it broken, many times: slow
 bash scripts/independent-check.sh report out
 ----
 
-`run` executes the code under review. Use it only on a machine that holds nothing secret. In the workflow it has a job of
-its own, with no secret and only read access to public contents.
+`run` and `breakages` execute the code under review. Use them only on a machine that holds nothing secret. In the workflow they have jobs of
+their own, with no secret and only read access to public contents.
 
-That job runs only on GitHub-hosted runners. If `ESTATE_RUNNER` is set, it is skipped and its two reports are `NOT CHECKED`,
+Those jobs run only on GitHub-hosted runners. If `ESTATE_RUNNER` is set, they are skipped and their reports are `NOT CHECKED`,
 because code from a fork must never run on owned hardware (`docs/OWNED-RUNNERS.adoc`).
 
 == Adding a project
@@ -89,10 +98,12 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
 * A pull request written to deceive the runner. The tests print their own results, so hostile code could forge them. This
   check answers mistakes and shortcuts. It is not a sandbox.
 * A test that fails on the old code for the wrong reason.
-* A flaky test: each suite runs once.
+* A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.
+* A part whose removal does not compile, beyond the small changes made in it. A file that was removed, a proof, and a lock file
+  are not broken; the first two are reported as `NOT CHECKED`.
 * Anything that a person approves without reading.
 
 == Not built yet
 
-Deliberate breakages of each part of a fix, a clean proof rebuild with `coqchk` and `Print Assumptions`, sealed reasoning
+Deliberate breakages of proofs, small changes in languages other than Rust, a clean proof rebuild with `coqchk` and `Print Assumptions`, sealed reasoning
 and verdicts, hidden cases, reviews by independent models, and blocking a merge.

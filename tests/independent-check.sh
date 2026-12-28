@@ -3,7 +3,7 @@
 # The independent check against planted cheats (docs/INDEPENDENT-CHECK.adoc). A tiny project with a
 # real test suite is changed in ways that look green, and each change must get the verdict it earns.
 # An honest change is the control: without it, a checker that refuses everything would pass here.
-# Hermetic: git, jq, cargo; no network after the checker's own locked build.
+# Needs git, jq and cargo. No network after the checker's own locked build and the pinned cargo-mutants.
 set -uo pipefail
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -15,6 +15,8 @@ cargo build --release --locked --quiet --target-dir "$target" --manifest-path "$
 cargo test --release --locked --quiet --target-dir "$target" --manifest-path "$ROOT/tools/independent-check/Cargo.toml" > "$work/unit.log" 2>&1 \
   && ok 'the unit tests of the checker' || { no 'the unit tests of the checker'; tail -30 "$work/unit.log"; }
 BIN=$target/release/independent-check
+[[ $(cargo-mutants mutants --version 2> /dev/null) == 'cargo-mutants 27.1.0' ]] || { bash "$ROOT/scripts/independent-check-tool.sh" "$work/bin" || exit 2; PATH=$work/bin:$PATH; }
+minutes=3
 
 for f in "$ROOT"/profiles/independent-check/*/*.json; do
   "$BIN" config --config "$f" > /dev/null && [[ $(jq -r .repository "$f") == "$(basename "$(dirname "$f")")/$(basename "$f" .json)" ]] \
@@ -87,6 +89,7 @@ judge() { # CHECK -> status in $s, report in $work/r.json
   local a=(--config "$work/config.json" --repo "$p" --base "$base" --head "$head")
   case $1 in
     tests) a+=(--work "$work/t") ;;
+    breakages) a+=(--work "$work/b" --minutes "$minutes") ;;
     hunt) (cd "$p" && cargo build --locked --quiet 2> "$work/build.log") || { s=nobuild; return; }; a+=(--work "$work/h" --hunts "$work" --built "$p") ;;
   esac
   s=error; "$BIN" "$1" "${a[@]}" > "$work/r.json" 2> "$work/r.err" && s=$(jq -r .status "$work/r.json")
@@ -158,10 +161,35 @@ want 'a control label on another test of the same name' tests fail '`smoke` also
 start; mkdir "$p/tests/common"; printf 'pub fn expected() -> usize { 17 }\n' > "$p/tests/common/mod.rs"
 want 'a new test helper file' locked needs_sign_off 'new test support file'
 
+# ---- deliberate breakages: each part of a fix must be missed by a test when it is gone ----
+start; lib "$FULL"; new_test
+want 'CONTROL a fix whose every part is tested' breakages pass '1 part(s) undone: 1 noticed, 0 not noticed'
+want 'CONTROL small changes were made too' breakages pass 'small change(s): 4 noticed, 0 not noticed'
+sed -i 's/^fn main() {/&\n    if std::env::args().count() > 9 { std::process::exit(7) }/' "$p/src/main.rs"
+want 'a part that no test looks at' breakages fail 'no test notices when this part is undone: src/main.rs:2 '
+start; lib "$FULL && body.len() < 99"; new_test
+want 'a limit that no test looks at' breakages needs_sign_off 'no test notices this small change: src/lib.rs:3:'
+start; lib "$FULL"; new_test; printf 'pub type Size = usize;\n' >> "$p/src/lib.rs"; printf '#[test]\nfn n() { let _: demo::Size = 1; assert!(!demo::accepts("let! n in 0")); }\n' > "$p/tests/new.rs"
+want 'a part that only the compiler misses' breakages not_checked 'no breakage of this part compiles'
+start; lib "$FULL"; new_test; sed -i 's/, 13)/, 14)/' "$p/src/lib.rs"
+want 'tests that fail before anything is broken' breakages not_checked 'do not pass on the new code itself'
+start; lib "$FULL"; new_test; minutes=0
+want 'no time to break anything' breakages not_checked 'did not end in time'; minutes=3
+start; printf 'more words\n' >> "$p/README.adoc"
+want 'CONTROL prose only' breakages pass 'no part of a fix to break'
+start; lib "$FULL"; new_test; printf 'Lemma b : True. exact I. Qed.\n' >> "$p/formal/A.v"
+want 'a proof changed' breakages not_checked 'proofs are not broken on purpose yet'
+start; sed -i 's/^pub fn accepts/#[mutants::skip]\n&/' "$p/src/lib.rs"
+want 'code kept out of the breakages' locked needs_sign_off 'kept out of the breakages'
+
 # ---- combine: a missing or broken report is never a pass ----
-r() { printf '{"check":"%s","status":"%s","notes":[]}\n' "$1" "$2" > "$work/$1.report.json"; }
+r() { printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$1" "$2" "${3:-null}" > "$work/$1${3:+.${3:1:1}}.report.json"; }
 code() { "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$2" ]] && ok "combine: $1 gives $rc" || no "combine: $1 gives $rc, wanted $2"; }
-for c in ci_ran locked new_tests counterexamples; do r "$c" pass; done; code 'four passes' 0
+for c in ci_ran locked new_tests counterexamples; do r "$c" pass; done; code 'no breakages report' 3
+r breakages pass '[1,2]'; code 'one share of two' 3
+r breakages pass '[2,2]'; code 'five passes, one of them in two shares' 0
+r breakages fail '[2,2]'; code 'a failure in one share' 1
+r breakages pass '[2,2]'
 r locked needs_sign_off; code 'a sign-off' 4
 r locked nonsense; code 'an unknown status' 3
 rm "$work/locked.report.json"; code 'a missing report' 3
@@ -169,6 +197,6 @@ rm "$work/locked.report.json"; code 'a missing report' 3
 r ci_ran fail; code 'a failure and a missing report' 1
 
 mkdir "$work/none"; bash "$ROOT/scripts/independent-check.sh" report "$work/none" > "$work/c.md"; rc=$?
-[[ $rc == 3 && $(grep -c 'this check gave no report' "$work/c.md") == 4 ]] && ok 'report: no report at all gives 3 and says so four times' || no "report: no report at all gives $rc"
+[[ $rc == 3 && $(grep -c 'this check gave no report' "$work/c.md") == 5 ]] && ok 'report: no report at all gives 3 and says so five times' || no "report: no report at all gives $rc"
 
 echo "independent-check: $pass ok, $bad failed"; ((bad == 0))
