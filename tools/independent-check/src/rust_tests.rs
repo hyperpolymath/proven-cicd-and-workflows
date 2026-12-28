@@ -141,11 +141,37 @@ fn squeeze(text: &str, comments: bool) -> String {
     out
 }
 
+/// Is a fenced block with these labels run as a test? Any other label, such as `text`, makes it words.
+fn runs_as_rust(labels: &str) -> bool {
+    let known = [
+        "rust",
+        "ignore",
+        "no_run",
+        "should_panic",
+        "compile_fail",
+        "test_harness",
+        "standalone_crate",
+    ];
+    let mut all = labels
+        .split([',', ' ', '\t'])
+        .filter(|l| !l.is_empty())
+        .peekable();
+    labels.split([',', ' ', '\t']).any(|l| l == "rust")
+        || all.all(|l| {
+            known.contains(&l)
+                || ["edition", "ignore-", "E0"]
+                    .iter()
+                    .any(|k| l.starts_with(k))
+        })
+}
+
 /// The code in doc comments, which `cargo test` runs: fenced blocks with their labels (`ignore`,
-/// `should_panic`), and lines indented by four spaces.
+/// `should_panic`), and lines indented by four spaces that do not go on with a sentence.
 pub fn doc_tests(text: &str) -> String {
     let mut out = String::new();
-    let mut fenced = false;
+    // In a fenced block: is it a test? And could an indented line start code here?
+    let (mut fence, mut fresh) = (None, true);
+    let mut end = 0;
     for (_, a, b) in pieces(text).iter().filter(|p| p.0 == Kind::Comment) {
         let c = &text[*a..*b];
         let line = (c.starts_with("///") && !c.starts_with("////")) || c.starts_with("//!");
@@ -153,14 +179,32 @@ pub fn doc_tests(text: &str) -> String {
         if !line && !block {
             continue;
         }
-        for l in c[3..].trim_end_matches("*/").lines() {
+        // Code between two comments ends the first one.
+        if !text[end..*a].trim().is_empty() {
+            (fence, fresh) = (None, true);
+        }
+        end = *b;
+        for l in c[3..].trim_end().trim_end_matches("*/").split('\n') {
             let words = l.trim_start().trim_start_matches("* ").trim();
-            let fence = words.starts_with("```") || words.starts_with("~~~");
-            if fence || fenced || l.starts_with("    ") {
+            let mark = words.strip_prefix("```").or(words.strip_prefix("~~~"));
+            let keep = match (mark, fence) {
+                (Some(labels), None) => {
+                    let test = runs_as_rust(labels);
+                    fence = Some(test);
+                    test
+                }
+                (Some(_), Some(test)) => {
+                    fence = None;
+                    test
+                }
+                (None, Some(test)) => test,
+                (None, None) => fresh && l.starts_with("     ") && !words.is_empty(),
+            };
+            fresh = fence.is_none() && (words.is_empty() || words == "*" || mark.is_some() || keep);
+            if keep {
                 out.push_str(words);
                 out.push('\n');
             }
-            fenced ^= fence;
         }
     }
     out
@@ -711,6 +755,19 @@ mod tests {
             "```\ng();\n```\n"
         );
         assert_eq!(doc_tests("///     h();\n//// ```\n"), "h();\n");
+        // Not tests: another language, and the second line of a sentence.
+        assert_eq!(doc_tests("/// ```text\n/// x\n/// ```\n"), "");
+        assert_eq!(doc_tests("/// - a word\n///     and more\n"), "");
+        assert_eq!(doc_tests("/// Words.\n///\n///     i();\n"), "i();\n");
+        assert_eq!(
+            doc_tests("/// ```rust,ignore\n/// x\n/// ```\n"),
+            "```rust,ignore\nx\n```\n"
+        );
+        // A block that was never closed ends with its comment.
+        assert_eq!(
+            doc_tests("/// ```text\nfn f() {}\n/// ```\n/// j();\n"),
+            "```\nj();\n"
+        );
     }
 
     #[test]
