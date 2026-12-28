@@ -139,6 +139,24 @@ pub struct Change {
     pub plain: bool,
 }
 
+impl Change {
+    /// The text before the change; empty when there was no such file.
+    pub fn old_text(&self, repo: &Path, base: &str) -> Result<String, String> {
+        if self.kind == 'A' {
+            return Ok(String::new());
+        }
+        show(repo, base, &self.path)
+    }
+
+    /// The text after the change; empty when the file is gone.
+    pub fn new_text(&self, repo: &Path, head: &str) -> Result<String, String> {
+        if self.kind == 'D' {
+            return Ok(String::new());
+        }
+        show(repo, head, &self.path)
+    }
+}
+
 pub fn changes(repo: &Path, base: &str, head: &str) -> Result<Vec<Change>, String> {
     let raw = git(repo, &["diff", "--no-renames", "--raw", "-z", base, head])?;
     let text = String::from_utf8(raw).map_err(|_| "a changed path is not UTF-8".to_string())?;

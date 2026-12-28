@@ -46,16 +46,8 @@ fn overlay(
         if !p.ends_with(".rs") {
             continue;
         }
-        let new = if ch.kind == 'D' {
-            String::new()
-        } else {
-            show(repo, head, p)?
-        };
-        let old = if ch.kind == 'A' {
-            String::new()
-        } else {
-            show(repo, base, p)?
-        };
+        let new = ch.new_text(repo, head)?;
+        let old = ch.old_text(repo, base)?;
         if old.is_empty() {
             code_changed = true;
             if !rt::test_fns(&new).is_empty() {

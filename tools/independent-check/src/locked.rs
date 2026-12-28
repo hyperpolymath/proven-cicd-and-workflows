@@ -3,7 +3,7 @@
 //! The base commit is the lock: git compares content hashes, so nothing in the change can
 //! alter what it is compared with.
 
-use crate::common::{any_glob, changes, git, show, Config, Report, Status};
+use crate::common::{any_glob, changes, git, Config, Report, Status};
 use crate::rust_tests as rt;
 use std::path::Path;
 
@@ -212,16 +212,8 @@ pub fn run(repo: &Path, base: &str, head: &str, c: &Config) -> Result<Report, St
         let is_test = any_glob(&c.tests, p);
         let is_harness = any_glob(&c.harness, p);
         let is_proof = any_glob(&c.proofs, p);
-        let old = if ch.kind == 'A' {
-            String::new()
-        } else {
-            show(repo, base, p)?
-        };
-        let new = if ch.kind == 'D' {
-            String::new()
-        } else {
-            show(repo, head, p)?
-        };
+        let old = ch.old_text(repo, base)?;
+        let new = ch.new_text(repo, head)?;
         let what = match ch.kind {
             'A' => "added",
             'D' => "REMOVED",
