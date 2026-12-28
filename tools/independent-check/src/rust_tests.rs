@@ -141,6 +141,31 @@ fn squeeze(text: &str, comments: bool) -> String {
     out
 }
 
+/// The code in doc comments, which `cargo test` runs: fenced blocks with their labels (`ignore`,
+/// `should_panic`), and lines indented by four spaces.
+pub fn doc_tests(text: &str) -> String {
+    let mut out = String::new();
+    let mut fenced = false;
+    for (_, a, b) in pieces(text).iter().filter(|p| p.0 == Kind::Comment) {
+        let c = &text[*a..*b];
+        let line = (c.starts_with("///") && !c.starts_with("////")) || c.starts_with("//!");
+        let block = (c.starts_with("/**") && !c.starts_with("/***")) || c.starts_with("/*!");
+        if !line && !block {
+            continue;
+        }
+        for l in c[3..].trim_end_matches("*/").lines() {
+            let words = l.trim_start().trim_start_matches("* ").trim();
+            let fence = words.starts_with("```") || words.starts_with("~~~");
+            if fence || fenced || l.starts_with("    ") {
+                out.push_str(words);
+                out.push('\n');
+            }
+            fenced ^= fence;
+        }
+    }
+    out
+}
+
 /// The function whose body or signature holds byte `at`, the innermost one, as a byte range.
 pub fn function_at(text: &str, at: usize) -> Option<(usize, usize)> {
     let m = mask(text);
@@ -673,6 +698,19 @@ mod tests {
                 "{a}"
             );
         }
+    }
+
+    #[test]
+    fn code_in_doc_comments_is_a_test_and_the_words_are_not() {
+        let s = "/// Words.\n/// ```\n/// assert!(x);\n/// ```\n/// More.\nfn f() {} // ```\n";
+        assert_eq!(doc_tests(s), "```\nassert!(x);\n```\n");
+        assert_eq!(doc_tests(&s.replace("Words", "Other")), doc_tests(s));
+        assert_ne!(doc_tests(&s.replacen("```", "```ignore", 1)), doc_tests(s));
+        assert_eq!(
+            doc_tests("/** a\n * ```\n * g();\n * ```\n */"),
+            "```\ng();\n```\n"
+        );
+        assert_eq!(doc_tests("///     h();\n//// ```\n"), "h();\n");
     }
 
     #[test]

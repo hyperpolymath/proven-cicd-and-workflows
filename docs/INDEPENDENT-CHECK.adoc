@@ -99,6 +99,8 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
 * A pull request written to deceive the runner. The tests print their own results, so hostile code could forge them. This
   check answers mistakes and shortcuts. It is not a sandbox.
 * A test that fails on the old code for the wrong reason.
+* A documentation test that comes from another file (`#[doc = include_str!(...)]`) or from a `#[doc]` attribute. One in a doc comment
+  is seen.
 * A change of layout alone, and a changed comment, are not parts of a fix. A project macro that turns its own layout into text can
   hide one; `stringify!` is known.
 * A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.

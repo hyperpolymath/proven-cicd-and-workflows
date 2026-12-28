@@ -148,6 +148,14 @@ fn compare_tests(r: &mut Report, path: &str, old: &str, new: &str, whole: bool) 
     if added > 0 {
         r.note(Status::SignOff, format!("{added} new test(s) in {path}"));
     }
+    let (was, now) = (rt::doc_tests(old), rt::doc_tests(new));
+    if was != now {
+        let (a, b) = key_difference(&was, &now);
+        r.note(
+            Status::SignOff,
+            format!("test in a doc comment changed in {path}: `{a}` became `{b}`"),
+        );
+    }
     let helpers = rt::support(new, whole);
     if old.is_empty() {
         if n.is_empty() && !helpers.is_empty() {

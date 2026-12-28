@@ -228,6 +228,13 @@ start; printf '#!/bin/sh\n' > "$p/tool"; chmod +x "$p/tool"; g add -A; g commit 
 want 'a file that can no longer be run' breakages not_checked 'the mode of tool changed'
 base=$first
 
+start; sed -i 's|^pub fn part|/// ```\n/// assert_eq!(demo::part("n"), "n");\n/// ```\n&|' "$p/src/lib.rs"; g add -A; g commit -qm doc; first=$base; base=$(g rev-parse HEAD)
+sed -i 's|assert_eq!(demo::part("n"), "n")|assert!(demo::part("n").len() < 99)|' "$p/src/lib.rs"
+want 'a weaker test in a doc comment' locked needs_sign_off 'test in a doc comment changed'
+start; sed -i 's|^/// The part of|/// A piece of|' "$p/src/lib.rs"
+want 'CONTROL other words in a doc comment' locked pass
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }
