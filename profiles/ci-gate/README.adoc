@@ -189,3 +189,6 @@ These lists were NOT derived under the rule at the top of this file. On the last
 some listed checks were red: 3 of 19 (consent-aware-inspector), 5 of 14 (dk2k), 5 of 14 (friction-types) and
 3 of 14 (trope-safety). The gate will refuse pull requests there until those checks pass. No pull request head was
 read as evidence.
+
+`metadatastician/proto-chora` (14 entries), added the same day from the clause its deed restores from the template.
+Its CI jobs had not been starting (billing), so none of its entries has passing evidence.
