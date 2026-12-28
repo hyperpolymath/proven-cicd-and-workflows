@@ -606,16 +606,20 @@ fn without_tests(text: &str) -> String {
     out
 }
 
-/// The old file with its test regions replaced by those of the new file, so that new in-file
-/// tests can run on old code. `None` when the regions do not pair up.
+/// The old file with its test code replaced by that of the new file, so that new in-file tests can
+/// run on old code. `None` when the two do not pair up.
 pub fn transplant(old: &str, new: &str) -> Option<String> {
     let (o, n) = (test_regions(old), test_regions(new));
+    if n.is_empty() && o.is_empty() {
+        return move_loose_tests(old, new);
+    }
     if n.is_empty() || (o.len() != n.len() && !o.is_empty()) {
         return None;
     }
     if o.is_empty() {
         let added: Vec<&str> = n.iter().map(|(a, b)| &new[*a..*b]).collect();
-        return Some(format!("{old}\n{}\n", added.join("\n")));
+        let out = format!("{old}\n{}\n", added.join("\n"));
+        return move_loose_tests(&out, new).or(Some(out));
     }
     let (mut out, mut at) = (String::new(), 0);
     for ((oa, ob), (na, nb)) in o.iter().zip(&n) {
@@ -624,6 +628,69 @@ pub fn transplant(old: &str, new: &str) -> Option<String> {
         at = *ob;
     }
     out.push_str(&old[at..]);
+    move_loose_tests(&out, new).or(Some(out))
+}
+
+/// A test function that is in no test-only item: its module, its name, and its place.
+type Loose = (String, String, (usize, usize));
+
+fn loose_tests(text: &str) -> Vec<Loose> {
+    let (m, only) = (mask(text), test_regions(text));
+    test_fn_ranges(text)
+        .into_iter()
+        .filter(|(a, _)| !only.iter().any(|r| r.0 <= *a && *a < r.1))
+        .filter_map(|(a, b)| {
+            let name = test_fns(&text[a..b]).into_keys().next()?;
+            Some((module_path(&m, a), name, (a, b)))
+        })
+        .collect()
+}
+
+/// Where something can be added at the end of the inline module `path`.
+fn module_end(text: &str, path: &str) -> Option<usize> {
+    if path.is_empty() {
+        return Some(text.len());
+    }
+    let m = mask(text);
+    let (above, name) = path.rsplit_once("::").unwrap_or(("", path));
+    let wanted = format!("mod {name}");
+    (0..m.len())
+        .filter(|i| m[*i..].starts_with(wanted.as_bytes()) && (*i == 0 || !is_ident(m[*i - 1])))
+        .filter(|i| !m.get(i + wanted.len()).is_some_and(|c| is_ident(*c)))
+        .find(|i| module_path(&m, *i) == above)
+        .map(|i| item_end(&m, i))
+        .filter(|end| m[end - 1] == b'}')
+        .map(|end| end - 1)
+}
+
+/// `old` with the loose tests of `new` in place of its own, one function at a time: the code beside
+/// them is not test code. `None` when there are none, or one has no clear place.
+fn move_loose_tests(old: &str, new: &str) -> Option<String> {
+    let (o, n) = (loose_tests(old), loose_tests(new));
+    let twice = |l: &[Loose]| {
+        (1..l.len()).any(|i| l[..i].iter().any(|x| (&x.0, &x.1) == (&l[i].0, &l[i].1)))
+    };
+    if (o.is_empty() && n.is_empty()) || twice(&o) || twice(&n) {
+        return None;
+    }
+    // Place, end, and what comes there. A test that is gone leaves nothing.
+    let mut edits: Vec<(usize, usize, String)> =
+        o.iter().map(|x| (x.2 .0, x.2 .1, String::new())).collect();
+    for (module, name, (a, b)) in &n {
+        let text = &new[*a..*b];
+        if let Some(i) = o.iter().position(|x| (&x.0, &x.1) == (module, name)) {
+            edits[i].2 = text.to_string();
+            continue;
+        }
+        let end = module_end(old, module)?;
+        edits.push((end, end, format!("\n{text}\n")));
+    }
+    // Those for one place stay in order.
+    edits.sort_by_key(|e| e.0);
+    let mut out = old.to_string();
+    for (a, b, text) in edits.iter().rev() {
+        out.replace_range(*a..*b, text);
+    }
     Some(out)
 }
 
@@ -796,6 +863,22 @@ mod tests {
         assert!(!is_test_module_attr("#[cfg(not(test))]"));
         assert!(!is_test_module_attr("#[cfg(feature=\"latest\")]"));
         assert!(is_test_attr("#[tokio::test(flavor)]") && !is_test_attr("#[testing]"));
+    }
+
+    #[test]
+    fn a_test_beside_other_code_moves_alone() {
+        let old = "#[cfg(any(test, unix))]\nmod a {\n    fn f() -> u8 { 1 }\n    #[test]\n    fn t() { f(); }\n}\nfn z() {}\n";
+        let new = old.replace("1 }", "2 }").replace(
+            "fn t() { f(); }",
+            "fn t() { assert_eq!(f(), 2); }\n    #[test]\n    fn u() {}\n    #[test]\n    fn v() {}",
+        );
+        let t = transplant(old, &new).unwrap();
+        assert!(t.contains("fn f() -> u8 { 1 }") && t.contains("assert_eq!(f(), 2)"));
+        let paths: Vec<String> = test_fns(&t).into_values().map(|x| x.path).collect();
+        assert_eq!(paths, ["a::t", "a::u", "a::v"]);
+        assert_eq!(transplant(&new, old).map(|t| test_fns(&t).len()), Some(1));
+        assert_eq!(transplant("fn z() {}", &new), None);
+        assert_eq!(transplant("fn z() {}", "fn z() { 1; }"), None);
     }
 
     #[test]

@@ -29,6 +29,8 @@ pub struct Part {
     pub at: usize,
     pub len: usize,
     pub old: String,
+    /// The change adds the whole file.
+    pub added: bool,
 }
 
 impl Part {
@@ -138,6 +140,7 @@ fn parts_of(path: &str, old: &str, new: &str, diff: &str) -> Vec<Part> {
                 at: from,
                 len: to - from,
                 old,
+                added: false,
             });
         }
     }
@@ -248,7 +251,11 @@ fn parts(
                 format!("{p} changed, but no line of it did, so it was not broken"),
             );
         }
-        out.extend(parts_of(p, &old, &new, &diff));
+        let mut found = parts_of(p, &old, &new, &diff);
+        for part in &mut found {
+            part.added = ch.kind == 'A';
+        }
+        out.extend(found);
     }
     Ok(out)
 }
@@ -467,13 +474,20 @@ impl Bench<'_> {
     }
 
     /// Undoes `parts` together, from the end of each file so that line numbers stay right.
-    fn undo(&self, parts: &[&Part]) -> Result<(), String> {
+    /// A new file of which nothing is left is removed, or stays without content if `keep`.
+    fn undo(&self, parts: &[&Part], keep: bool) -> Result<(), String> {
         let mut order = parts.to_vec();
         order.sort_by_key(|p| std::cmp::Reverse(p.at));
         for p in order {
             let f = self.dir.join(&p.path);
             let text = fs::read_to_string(&f).map_err(|e| format!("{}: {e}", p.path))?;
-            fs::write(&f, p.undo(&text)).map_err(|e| format!("{}: {e}", p.path))?;
+            let left = p.undo(&text);
+            if p.added && left.is_empty() && !keep {
+                fs::remove_file(&f)
+            } else {
+                fs::write(&f, left)
+            }
+            .map_err(|e| format!("{}: {e}", p.path))?;
         }
         Ok(())
     }
@@ -488,7 +502,7 @@ impl Bench<'_> {
 
     /// The diff that adds just `parts` to the new code, for `cargo-mutants`.
     fn diff(&self, parts: &[&Part], name: &str) -> Result<std::path::PathBuf, String> {
-        self.undo(parts)?;
+        self.undo(parts, true)?;
         let d = git(
             self.dir,
             &[
@@ -515,10 +529,26 @@ impl Bench<'_> {
         cmd: &[String],
         limit: Duration,
     ) -> Result<Broken, String> {
+        let did = self.try_once(parts, log, cmd, limit, false)?;
+        // A module that is gone does not compile, and that says nothing about its tests.
+        if did == Broken::Unbuilt && parts.iter().any(|p| p.added) {
+            return self.try_once(parts, &format!("{log}.empty"), cmd, limit, true);
+        }
+        Ok(did)
+    }
+
+    fn try_once(
+        &self,
+        parts: &[&Part],
+        log: &str,
+        cmd: &[String],
+        limit: Duration,
+        keep: bool,
+    ) -> Result<Broken, String> {
         if self.left().is_zero() {
             return Ok(Broken::NotRun);
         }
-        self.undo(parts)?;
+        self.undo(parts, keep)?;
         let run = run_tests(
             self.dir,
             cmd,
@@ -798,6 +828,7 @@ mod tests {
             at,
             len: 1,
             old: String::new(),
+            added: false,
         };
         let all = [part(1), part(3), part(6)];
         let (_, group) = same_function(&all[0], &all, new).unwrap();

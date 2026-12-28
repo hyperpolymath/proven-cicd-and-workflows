@@ -250,6 +250,15 @@ start; sed -i 's|^///  b"|///   b"|' "$p/src/lib.rs"
 want 'one more blank in the text of a test in a doc comment' locked needs_sign_off 'test in a doc comment changed'
 base=$first
 
+start; first=$base; printf '#[cfg(any(test, unix))]\npub mod extra {\n    pub fn two() -> u8 { 1 }\n}\npub fn on() -> bool { std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/on.flag")).exists() }\n' >> "$p/src/lib.rs"; g add -A; g commit -qm extra; base=$(g rev-parse HEAD)
+sed -i 's|^    pub fn two() -> u8 { 1 }|    pub fn two() -> u8 { 2 }\n    #[test]\n    fn is_two() { assert_eq!(two(), 2); }|' "$p/src/lib.rs"
+want 'CONTROL a new test in a module that other builds have too' tests pass '1 new test(s): 1 fail on the old code'
+start; printf 'on\n' > "$p/on.flag"; printf '#[test]\nfn it_is_on() { assert!(demo::on()); }\n' > "$p/tests/on.rs"
+want 'CONTROL a new file that only has to be there' breakages pass '1 part(s) undone: 1 noticed'
+start; printf 'pub mod more;\n' >> "$p/src/lib.rs"; printf 'pub fn untested() -> u8 { 7 }\n' > "$p/src/more.rs"
+want 'a new module with no test' breakages fail 'src/more.rs:1'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }
