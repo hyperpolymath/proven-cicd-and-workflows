@@ -133,7 +133,7 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get install -y --no-install-recommends agda-bin coq openjdk-21-jre-headless zstd
-          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$RUNNER_TEMP/lean-4.15.0-linux.tar.zst" \
+          curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 102400 --speed-time 30 --max-time 240 --retry 2 -o "$RUNNER_TEMP/lean-4.15.0-linux.tar.zst" \
             https://github.com/leanprover/lean4/releases/download/v4.15.0/lean-4.15.0-linux.tar.zst
           echo "af71a2569a9f68337de2434829b3008cd8e32c436e9cb6bd8c84a2c2ba3585c9  $RUNNER_TEMP/lean-4.15.0-linux.tar.zst" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/lean"

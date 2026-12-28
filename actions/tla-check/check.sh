@@ -138,7 +138,7 @@ assert_toolchain() {
   if [ ! -f "$jar" ]; then
     command -v curl >/dev/null 2>&1 || die2 "curl is unavailable and $jar is absent"
     mkdir -p "$(dirname -- "$jar")"
-    curl -sSfL --proto '=https' --proto-redir '=https' --retry 3 -o "$jar.part" "$TLA_URL" || { rm -f "$jar.part"; die2 "cannot fetch $TLA_URL"; }
+    curl -sSfL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 --retry 2 -o "$jar.part" "$TLA_URL" || { rm -f "$jar.part"; die2 "cannot fetch $TLA_URL"; }
     mv "$jar.part" "$jar"
   fi
   got="$(sha256sum "$jar" | cut -d' ' -f1)" || die2 "cannot hash $jar"
