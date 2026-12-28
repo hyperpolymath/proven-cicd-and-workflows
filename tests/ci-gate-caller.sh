@@ -286,5 +286,37 @@ case "$OUT" in *ambiguous*) bad "no profile: wrongly called ambiguous" ;; *) ok 
 mk; R=hyperpolymath/lowonly-repo-2 render; expect "a different name (not a case difference) is still a miss" 1 "missing or invalid"
 SHA=
 echo
+echo "== sweep cadence: a public repository sweeps every 15 minutes, a private one every 6 hours =="
+# The gate job's own `if:`, taken from the template and evaluated: the few operators it uses read the same in jq.
+FAST='7,22,37,52 * * * *'; SLOW='43 */6 * * *'
+TPL="$ROOT/templates/ci-gate-caller.yml"
+[[ "$(yq -r '.on.schedule[].cron' "$TPL")" == "$FAST"$'\n'"$SLOW" ]] && ok "the template carries exactly the two sweep lines" || bad "sweep lines: $(yq -r '.on.schedule[].cron' "$TPL" | tr '\n' '|')"
+GATE_IF=$(yq -r '.jobs.gate.if' "$TPL" | sed -E "s#format\('refs/heads/\{0\}', ([a-z._]+)\)#(\"refs/heads/\" + \1)#g; s/\|\|/or/g; s/&&/and/g; s/'/\"/g; s/github\./\$g./g")
+runs() { local payload=$1; jq -rn --argjson g "$payload" "\$g as \$g | ($GATE_IF)" 2>&1; return; }
+ev() { # <private: true|false|null> <event_name> [schedule]
+  local private=$1 name=$2 cron=${3:-}
+  jq -cn --argjson p "$private" --arg e "$name" --arg s "$cron" '{event_name:$e, ref:"refs/heads/main", event:{schedule:$s, repository:{private:$p, default_branch:"main"}}}'
+  return
+}
+sweeps() { # <private> <schedule> <expected>
+  local private=$1 cron=$2 want=$3 got
+  got=$(runs "$(ev "$private" schedule "$cron")")
+  [[ "$got" == "$want" ]] && ok "private=$private, '$cron': runs=$want" || bad "private=$private, '$cron': runs=$got, expected $want"
+  return 0
+}
+sweeps false "$FAST" true;  sweeps false "$SLOW" false
+sweeps true  "$FAST" false; sweeps true  "$SLOW" true
+# A payload without the field must keep today's cadence, never stop sweeping.
+sweeps null  "$FAST" true;  sweeps null  "$SLOW" false
+for p in true false; do
+  [[ "$(runs "$(ev $p workflow_dispatch)")" == true ]] && ok "private=$p: workflow_dispatch still runs" || bad "private=$p: workflow_dispatch"
+  [[ "$(runs "$(ev $p merge_group)")" == true ]] && ok "private=$p: merge_group still runs" || bad "private=$p: merge_group"
+  [[ "$(runs "$(ev $p pull_request)")" == false ]] && ok "private=$p: pull_request is still gate-pr's alone" || bad "private=$p: pull_request"
+done
+mk; render; F="$C/.github/workflows/ci-gate.yml"
+sed -i 's#43 \*/6 \* \* \*#43 */12 * * *#' "$F"; check; expect "a third sweep line is drift" 1 "DRIFT caller-differs"
+mk; render; F="$C/.github/workflows/ci-gate.yml"
+sed -i '/^  schedule:/,/^  workflow_dispatch/{/^  workflow_dispatch/!d}' "$F"; check; expect "a caller without the schedule is drift" 1 "DRIFT caller-differs"
+
 echo "ci-gate-caller: $PASS passed, $FAIL failed (jq $(jq --version))"
 [ "$FAIL" -eq 0 ]
