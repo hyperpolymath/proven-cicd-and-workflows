@@ -3,109 +3,12 @@
 //! the old code, on the old code with the new tests, and on the new code, and compares the
 //! results test by test. This RUNS the code of the change: use it only where there is no secret.
 
-use crate::common::*;
+use crate::common::{any_glob, changes, git, show, Config, Report, Status};
+use crate::runner::{run_tests, Key, Outcome, Results, Worktree};
 use crate::rust_tests as rt;
-use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Outcome {
-    Ok,
-    Failed,
-    Ignored,
-}
-
-/// (test binary, test path) to outcome.
-pub type Results = BTreeMap<(String, String), Outcome>;
-
-/// Reads the output of `cargo test`. The code under test writes to the same stream, so hostile
-/// code could forge a line: this check answers honest mistakes, not an attack.
-pub fn parse(log: &str) -> Results {
-    let mut out = Results::new();
-    let mut bin = String::from("?");
-    for line in log.lines() {
-        let l = line.trim();
-        if let Some(rest) = l.strip_prefix("Running ") {
-            if let Some((what, exe)) = rest.rsplit_once(" (") {
-                let exe = exe.trim_end_matches(')').rsplit('/').next().unwrap_or("");
-                bin = format!(
-                    "{} {}",
-                    exe.rsplit_once('-').map_or(exe, |x| x.0),
-                    what.trim_start_matches("unittests ")
-                );
-            }
-        } else if let Some(rest) = l.strip_prefix("Doc-tests ") {
-            bin = format!("doc:{rest}");
-        } else if let Some((name, res)) =
-            l.strip_prefix("test ").and_then(|r| r.split_once(" ... "))
-        {
-            let o = match res.split([',', ' ']).next().unwrap_or("") {
-                "ok" => Outcome::Ok,
-                "FAILED" => Outcome::Failed,
-                "ignored" => Outcome::Ignored,
-                _ => continue,
-            };
-            let name = name.trim_end_matches(" - should panic").to_string();
-            out.insert((bin.clone(), name), o);
-        }
-    }
-    out
-}
-
-/// `Err` when the test program could not be built: that says nothing about the code.
-fn run_tests(dir: &Path, cmd: &[String], log: &Path) -> Result<Results, String> {
-    let f = File::create(log).map_err(|e| e.to_string())?;
-    let g = f.try_clone().map_err(|e| e.to_string())?;
-    Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .current_dir(dir)
-        .env("CARGO_TERM_COLOR", "never")
-        .stdout(f)
-        .stderr(g)
-        .status()
-        .map_err(|e| format!("{} did not start: {e}", cmd[0]))?;
-    let text = String::from_utf8_lossy(&fs::read(log).map_err(|e| e.to_string())?).into_owned();
-    if text.contains("error: could not compile") {
-        let why = text
-            .lines()
-            .find(|l| l.starts_with("error"))
-            .unwrap_or("")
-            .to_string();
-        return Err(format!("does not compile ({why})"));
-    }
-    let res = parse(&text);
-    if res.is_empty() {
-        return Err(format!(
-            "no test ran: {}",
-            text.lines().last().unwrap_or("no output")
-        ));
-    }
-    Ok(res)
-}
-
-struct Worktree<'a> {
-    repo: &'a Path,
-    dir: PathBuf,
-}
-
-impl<'a> Worktree<'a> {
-    fn new(repo: &'a Path, rev: &str, dir: PathBuf) -> Result<Self, String> {
-        let d = dir.to_str().ok_or("work path is not UTF-8")?;
-        git(repo, &["worktree", "add", "--detach", "--force", d, rev])?;
-        Ok(Worktree { repo, dir })
-    }
-}
-
-impl Drop for Worktree<'_> {
-    fn drop(&mut self) {
-        let _ = git(
-            self.repo,
-            &["worktree", "remove", "--force", &self.dir.to_string_lossy()],
-        );
-    }
-}
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
 
 /// The new test text for each changed file, as it would look on old code. `None`: remove it.
 type Overlay = Vec<(String, Option<String>)>;
@@ -120,7 +23,16 @@ fn overlay(
     let (mut out, mut code_changed) = (Vec::new(), false);
     for ch in changes(repo, base, head)? {
         let p = ch.path.as_str();
-        if any_glob(&c.tests, p) {
+        let test = any_glob(&c.tests, p);
+        if !ch.plain && (test || p.ends_with(".rs")) {
+            code_changed |= !test;
+            r.note(
+                Status::NotChecked,
+                format!("{p} is not a plain file (a link or a submodule), so it was not put on the old code"),
+            );
+            continue;
+        }
+        if test {
             out.push((
                 ch.path.clone(),
                 if ch.kind == 'D' {
@@ -134,16 +46,8 @@ fn overlay(
         if !p.ends_with(".rs") {
             continue;
         }
-        let new = if ch.kind == 'D' {
-            String::new()
-        } else {
-            show(repo, head, p)?
-        };
-        let old = if ch.kind == 'A' {
-            String::new()
-        } else {
-            show(repo, base, p)?
-        };
+        let new = ch.new_text(repo, head)?;
+        let old = ch.old_text(repo, base)?;
         if old.is_empty() {
             code_changed = true;
             if !rt::test_fns(&new).is_empty() {
@@ -191,44 +95,97 @@ fn put(dir: &Path, o: &[(String, Option<String>)]) -> Result<(), String> {
     Ok(())
 }
 
-fn last(name: &str) -> &str {
-    name.rsplit("::").next().unwrap_or(name)
+fn says_control(name: &str, t: &rt::TestFn) -> bool {
+    format!("{name} {} {}", t.above, t.raw)
+        .to_lowercase()
+        .split(|c: char| !c.is_alphabetic())
+        .any(|w| w == "control" || w == "controls")
 }
 
-/// Names of tests that say they are a control, in their name, or in a comment on or in the test.
-fn labelled_controls(repo: &Path, head: &str, files: &[String]) -> BTreeSet<String> {
-    let mut out = BTreeSet::new();
+/// Could the test at `inner` (its path inside `file`) be the result `key`? The target of the test
+/// binary gives the root file; other files are modules below its folder.
+fn may_be(key: &Key, file: &str, inner: &str) -> bool {
+    let target = key.0.split_once(' ').map_or("", |x| x.1);
+    let at_end = |f: &str, t: &str| f == t || f.ends_with(&format!("/{t}"));
+    if at_end(file, target) {
+        return key.1 == inner;
+    }
+    let folder = target.rsplit_once('/').map_or("", |x| x.0);
+    let below = file
+        .strip_prefix(&format!("{folder}/"))
+        .or_else(|| file.rsplit_once(&format!("/{folder}/")).map(|x| x.1));
+    let Some(module) = below.and_then(|m| m.strip_suffix(".rs")) else {
+        return false;
+    };
+    let module = module.trim_end_matches("/mod").replace('/', "::");
+    key.1 == format!("{module}::{inner}")
+}
+
+/// A file that a module takes by `#[path]`: the file, the file that says so, and the module there.
+type Named = (String, String, String);
+
+fn named_files(repo: &Path, head: &str) -> Vec<Named> {
+    // `git grep` fails when it finds nothing.
+    let found = git(repo, &["grep", "-lz", "-F", "#[path", head, "--", "*.rs"]).unwrap_or_default();
+    let mut out = Vec::new();
+    for f in String::from_utf8_lossy(&found).split('\0') {
+        let Some(from) = f.strip_prefix(&format!("{head}:")) else {
+            continue;
+        };
+        for (path, module) in rt::path_modules(&show(repo, head, from).unwrap_or_default()) {
+            // Inside an inline module the path starts below a folder of its name.
+            let mut folder: Vec<&str> = from.split('/').collect();
+            folder.pop();
+            let inside: Vec<&str> = module.split("::").collect();
+            folder.extend(&inside[..inside.len() - 1]);
+            for step in path.split('/') {
+                match step {
+                    "." => {}
+                    ".." => drop(folder.pop()),
+                    _ => folder.push(step),
+                }
+            }
+            out.push((folder.join("/"), from.to_string(), module));
+        }
+    }
+    out
+}
+
+/// `may_be`, or the same for a file that says `#[path]` for this one, at most `deep` files up.
+fn may_be_named(key: &Key, file: &str, inner: &str, named: &[Named], deep: usize) -> bool {
+    may_be(key, file, inner)
+        || deep > 0
+            && named
+                .iter()
+                .filter(|n| n.0 == file)
+                .any(|(_, from, module)| {
+                    may_be_named(key, from, &format!("{module}::{inner}"), named, deep - 1)
+                })
+}
+
+/// The results whose test says that it is a control, in its name, or in a comment on or in it.
+/// When more than one test could be the result, each of them must say so.
+fn labelled_controls(repo: &Path, head: &str, files: &[String], res: &Results) -> BTreeSet<Key> {
+    let named = named_files(repo, head);
+    let mut defs = Vec::new();
     for f in files {
         let Ok(text) = show(repo, head, f) else {
             continue;
         };
         for (name, t) in rt::test_fns(&text) {
-            let above = text
-                .find(&format!("fn {name}("))
-                .map(|i| {
-                    let mut c: Vec<&str> = text[..i]
-                        .lines()
-                        .rev()
-                        .skip(1)
-                        .take_while(|l| {
-                            let l = l.trim_start();
-                            l.starts_with("#[") || l.starts_with("//")
-                        })
-                        .collect();
-                    c.reverse();
-                    c.join(" ")
-                })
-                .unwrap_or_default();
-            let words = format!("{name} {above} {}", t.body).to_lowercase();
-            if words
-                .split(|c: char| !c.is_alphabetic())
-                .any(|w| w == "control" || w == "controls")
-            {
-                out.insert(name);
-            }
+            defs.push((f, says_control(&name, &t), t.path));
         }
     }
-    out
+    res.keys()
+        .filter(|k| {
+            let mut found = defs
+                .iter()
+                .filter(|(f, _, p)| may_be_named(k, f, p, &named, 8))
+                .peekable();
+            found.peek().is_some() && found.all(|d| d.1)
+        })
+        .cloned()
+        .collect()
 }
 
 /// Compares the three runs. `on_old` holds what the new tests did on the old code.
@@ -238,7 +195,7 @@ pub fn judge(
     on_old: &Results,
     head: &Results,
     code_changed: bool,
-    labelled: &BTreeSet<String>,
+    labelled: &BTreeSet<Key>,
 ) {
     let bad = |m: &Results, k| m.get(k) == Some(&Outcome::Failed);
     for k in head.keys().filter(|k| bad(head, k)) {
@@ -278,7 +235,7 @@ pub fn judge(
             (_, Outcome::Ignored) => r.note(Status::SignOff, format!("new test `{n}` is skipped")),
             (None, _) => unrun.push(n),
             (Some(Outcome::Failed), _) => told += 1,
-            (Some(_), _) if labelled.contains(last(n)) => control += 1,
+            (Some(_), _) if labelled.contains(*k) => control += 1,
             (Some(_), _) if !code_changed => {}
             (Some(_), _) => {
                 unlabelled += 1;
@@ -345,13 +302,53 @@ pub fn judge(
     }
 }
 
+/// Runs the new tests on the old code in `dir`. One file that needs the new code must not hide
+/// what the others show, so after a failed build each file is tried alone.
+fn run_on_old(
+    r: &mut Report,
+    dir: &Path,
+    over: &Overlay,
+    old: &Results,
+    c: &Config,
+    work: &Path,
+) -> Result<Results, String> {
+    const EARLY: &str = "a test program stopped on the old code before it reported a result";
+    put(dir, over)?;
+    if let Ok(x) = run_tests(dir, &c.test, &work.join("old-with-new-tests.log"), None) {
+        if x.stopped_early() {
+            r.note(Status::NotChecked, EARLY);
+        }
+        return Ok(x.results);
+    }
+    let mut out = Results::new();
+    for (n, one) in over.iter().enumerate() {
+        git(dir, &["checkout", "--quiet", "--force", "HEAD", "--", "."])?;
+        git(dir, &["clean", "--quiet", "-fd"])?;
+        put(dir, std::slice::from_ref(one))?;
+        let log = work.join(format!("old-with-new-tests.{n}.log"));
+        match run_tests(dir, &c.test, &log, None) {
+            Ok(x) => {
+                if x.stopped_early() {
+                    r.note(Status::NotChecked, format!("{EARLY} ({})", one.0));
+                }
+                out.extend(x.results.into_iter().filter(|(k, o)| old.get(k) != Some(o)));
+            }
+            Err(e) => r.note(
+                Status::NotChecked,
+                format!("the new {} on the old code: {e}", one.0),
+            ),
+        }
+    }
+    Ok(out)
+}
+
 pub fn run(repo: &Path, base: &str, head: &str, c: &Config, work: &Path) -> Result<Report, String> {
     let mut r = Report::new("new_tests");
     let (over, code_changed) = overlay(repo, base, head, c, &mut r)?;
     fs::create_dir_all(work).map_err(|e| e.to_string())?;
     let new = {
         let w = Worktree::new(repo, head, work.join("head"))?;
-        match run_tests(&w.dir, &c.test, &work.join("head.log")) {
+        match run_tests(&w.dir, &c.test, &work.join("head.log"), None) {
             Ok(x) => x,
             Err(e) => {
                 r.note(Status::Fail, format!("the new code: {e}"));
@@ -359,53 +356,40 @@ pub fn run(repo: &Path, base: &str, head: &str, c: &Config, work: &Path) -> Resu
             }
         }
     };
+    if new.stopped_early() {
+        r.note(
+            Status::Fail,
+            "the test command fails on the new code although no test reports a failure: a test program stopped before it could report",
+        );
+    }
     let w = Worktree::new(repo, base, work.join("base"))?;
-    let old = match run_tests(&w.dir, &c.test, &work.join("base.log")) {
+    let old = match run_tests(&w.dir, &c.test, &work.join("base.log"), None) {
         Ok(x) => x,
         Err(e) => {
             r.note(Status::NotChecked, format!("the old code: {e}"));
             return Ok(r);
         }
     };
-    let mut on_old = Results::new();
-    if !over.is_empty() {
-        put(&w.dir, &over)?;
-        match run_tests(&w.dir, &c.test, &work.join("old-with-new-tests.log")) {
-            Ok(x) => on_old = x,
-            // One file that needs the new code must not hide what the others show.
-            Err(_) => {
-                for (n, one) in over.iter().enumerate() {
-                    git(
-                        &w.dir,
-                        &["checkout", "--quiet", "--force", "HEAD", "--", "."],
-                    )?;
-                    git(&w.dir, &["clean", "--quiet", "-fd"])?;
-                    put(&w.dir, std::slice::from_ref(one))?;
-                    match run_tests(
-                        &w.dir,
-                        &c.test,
-                        &work.join(format!("old-with-new-tests.{n}.log")),
-                    ) {
-                        Ok(x) => {
-                            on_old.extend(x.into_iter().filter(|(k, o)| old.get(k) != Some(o)))
-                        }
-                        Err(e) => r.note(
-                            Status::NotChecked,
-                            format!("the new {} on the old code: {e}", one.0),
-                        ),
-                    }
-                }
-            }
-        }
+    if old.stopped_early() {
+        r.note(
+            Status::NotChecked,
+            "a test program stopped on the old code before it could report, so the comparison has gaps",
+        );
     }
+    let on_old = if over.is_empty() {
+        Results::new()
+    } else {
+        run_on_old(&mut r, &w.dir, &over, &old.results, c, work)?
+    };
     let files: Vec<String> = over.iter().map(|(p, _)| p.clone()).collect();
+    let labelled = labelled_controls(repo, head, &files, &new.results);
     judge(
         &mut r,
-        &old,
+        &old.results,
         &on_old,
-        &new,
+        &new.results,
         code_changed,
-        &labelled_controls(repo, head, &files),
+        &labelled,
     );
     Ok(r)
 }
@@ -413,7 +397,7 @@ pub fn run(repo: &Path, base: &str, head: &str, c: &Config, work: &Path) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use Outcome::*;
+    use Outcome::{Failed, Ok};
 
     fn res(v: &[(&str, Outcome)]) -> Results {
         v.iter()
@@ -433,19 +417,12 @@ mod tests {
             &res(on_old),
             &res(head),
             true,
-            &labels.iter().map(|s| s.to_string()).collect(),
+            &labels
+                .iter()
+                .map(|s| ("b".to_string(), s.to_string()))
+                .collect(),
         );
         r.status
-    }
-
-    #[test]
-    fn reads_cargo_output() {
-        let log = "     Running unittests src/lib.rs (target/debug/deps/a_b-0123)\ntest t::x ... ok\ntest y ... FAILED\ntest z ... ignored, slow\n   Doc-tests a\ntest src/lib.rs - f (line 3) ... ok\n";
-        let r = parse(log);
-        assert_eq!(r[&("a_b src/lib.rs".into(), "t::x".into())], Ok);
-        assert_eq!(r[&("a_b src/lib.rs".into(), "y".into())], Failed);
-        assert_eq!(r[&("a_b src/lib.rs".into(), "z".into())], Ignored);
-        assert!(r.keys().any(|k| k.0 == "doc:a"));
     }
 
     #[test]
@@ -471,6 +448,26 @@ mod tests {
         );
         assert_eq!(status(&b, &o, &h, &[]), Status::Fail);
         assert_eq!(status(&b, &o, &h, &["n"]), Status::Pass);
+    }
+
+    #[test]
+    fn a_result_belongs_to_one_place() {
+        let k = |b: &str, n: &str| (b.to_string(), n.to_string());
+        let unit = k("a src/lib.rs", "deep::tests::t");
+        assert!(may_be(&unit, "crates/a/src/deep.rs", "tests::t"));
+        assert!(may_be(&unit, "src/deep/mod.rs", "tests::t"));
+        assert!(!may_be(&unit, "src/other.rs", "tests::t"));
+        let x = k("x tests/x.rs", "smoke");
+        assert!(may_be(&x, "a/tests/x.rs", "smoke"));
+        assert!(!may_be(&x, "a/tests/y.rs", "smoke"));
+        let named = [(
+            "src/checks.rs".to_string(),
+            "src/lib.rs".to_string(),
+            "deep".to_string(),
+        )];
+        let lib = &unit;
+        assert!(may_be_named(lib, "src/checks.rs", "tests::t", &named, 8));
+        assert!(!may_be_named(lib, "src/checks.rs", "tests::t", &[], 8));
     }
 
     #[test]

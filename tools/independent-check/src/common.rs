@@ -50,6 +50,8 @@ pub struct Report {
     pub check: &'static str,
     pub status: Status,
     pub notes: Vec<(Status, String)>,
+    /// Which share of the check this is, when it is shared out: `k` of `n`.
+    pub shard: Option<(usize, usize)>,
 }
 
 impl Report {
@@ -58,6 +60,7 @@ impl Report {
             check,
             status: Status::Pass,
             notes: Vec::new(),
+            shard: None,
         }
     }
     pub fn note(&mut self, status: Status, text: impl Into<String>) {
@@ -65,7 +68,7 @@ impl Report {
         self.notes.push((status, text.into()));
     }
     pub fn json(&self) -> Value {
-        json!({"check": self.check, "status": self.status.key(),
+        json!({"check": self.check, "status": self.status.key(), "shard": self.shard.map(|(k, n)| [k, n]),
                "notes": self.notes.iter().map(|(s, t)| json!({"status": s.key(), "text": t})).collect::<Vec<_>>()})
     }
 }
@@ -114,9 +117,15 @@ pub fn git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     Ok(out.stdout)
 }
 
+/// The text of `path` at `rev`, or `None` when it is not UTF-8.
+pub fn text(repo: &Path, rev: &str, path: &str) -> Result<Option<String>, String> {
+    let raw = git(repo, &["show", "--no-textconv", &format!("{rev}:{path}")])?;
+    Ok(String::from_utf8(raw).ok())
+}
+
 /// The text of `path` at `rev`; empty when it is not UTF-8.
 pub fn show(repo: &Path, rev: &str, path: &str) -> Result<String, String> {
-    Ok(String::from_utf8(git(repo, &["show", &format!("{rev}:{path}")])?).unwrap_or_default())
+    Ok(text(repo, rev, path)?.unwrap_or_default())
 }
 
 /// One changed file: `A`dded, `M`odified, `D`eleted or `T`ype-changed. Renames are read as a
@@ -125,20 +134,45 @@ pub fn show(repo: &Path, rev: &str, path: &str) -> Result<String, String> {
 pub struct Change {
     pub kind: char,
     pub path: String,
+    /// A file with content of its own on each side where it exists: not a link or a submodule.
+    /// Reading or writing a link in a checkout would reach the file that it names.
+    pub plain: bool,
+}
+
+impl Change {
+    /// The text before the change; empty when there was no such file.
+    pub fn old_text(&self, repo: &Path, base: &str) -> Result<String, String> {
+        if self.kind == 'A' {
+            return Ok(String::new());
+        }
+        show(repo, base, &self.path)
+    }
+
+    /// The text after the change; empty when the file is gone.
+    pub fn new_text(&self, repo: &Path, head: &str) -> Result<String, String> {
+        if self.kind == 'D' {
+            return Ok(String::new());
+        }
+        show(repo, head, &self.path)
+    }
 }
 
 pub fn changes(repo: &Path, base: &str, head: &str) -> Result<Vec<Change>, String> {
-    let raw = git(
-        repo,
-        &["diff", "--no-renames", "--name-status", "-z", base, head],
-    )?;
+    let raw = git(repo, &["diff", "--no-renames", "--raw", "-z", base, head])?;
     let text = String::from_utf8(raw).map_err(|_| "a changed path is not UTF-8".to_string())?;
     let mut parts = text.split('\0').filter(|s| !s.is_empty());
     let mut out = Vec::new();
-    while let (Some(k), Some(p)) = (parts.next(), parts.next()) {
+    // `:OLD-MODE NEW-MODE OLD-ID NEW-ID KIND`, then the path. A mode of zeros: no such file.
+    while let (Some(about), Some(p)) = (parts.next(), parts.next()) {
+        let about: Vec<&str> = about.trim_start_matches(':').split(' ').collect();
+        let [old, new, _, _, kind] = about[..] else {
+            return Err(format!("git describes {p} in an unknown form"));
+        };
+        let plain = |mode: &str| mode.starts_with("100") || mode == "000000";
         out.push(Change {
-            kind: k.chars().next().unwrap_or('?'),
+            kind: kind.chars().next().unwrap_or('?'),
             path: p.to_string(),
+            plain: plain(old) && plain(new),
         });
     }
     Ok(out)
@@ -155,6 +189,16 @@ pub struct Config {
     pub expected_workflows: Vec<String>,
     pub max_days_since_success: i64,
     pub hunts: Vec<(String, Vec<String>)>,
+}
+
+impl Config {
+    /// Code that a claim can be about: not a test, not harness, not prose.
+    pub fn is_code(&self, path: &str) -> bool {
+        !any_glob(&self.tests, path)
+            && !any_glob(&self.harness, path)
+            && !path.ends_with(".adoc")
+            && !path.ends_with(".md")
+    }
 }
 
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, String> {

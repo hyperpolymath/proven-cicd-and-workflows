@@ -3,7 +3,7 @@
 //! The base commit is the lock: git compares content hashes, so nothing in the change can
 //! alter what it is compared with.
 
-use crate::common::*;
+use crate::common::{any_glob, changes, git, Config, Report, Status};
 use crate::rust_tests as rt;
 use std::path::Path;
 
@@ -18,6 +18,11 @@ const SMELLS: &[(&str, &str)] = &[
     ("--skip", "a test is skipped"),
     ("#[ignore", "a test is skipped"),
     ("#[should_panic", "a panic now counts as success"),
+    ("#[mutants::skip", "code is kept out of the breakages"),
+    (
+        "#[cfg_attr(test, mutants::skip",
+        "code is kept out of the breakages",
+    ),
 ];
 
 /// Words that leave a proof open, by file extension.
@@ -90,6 +95,8 @@ fn added_lines(repo: &Path, base: &str, head: &str, path: &str) -> Result<Vec<St
             "diff",
             "--no-renames",
             "--no-ext-diff",
+            "--text",
+            "--no-textconv",
             "-U0",
             base,
             head,
@@ -141,7 +148,23 @@ fn compare_tests(r: &mut Report, path: &str, old: &str, new: &str, whole: bool) 
     if added > 0 {
         r.note(Status::SignOff, format!("{added} new test(s) in {path}"));
     }
-    if !(old.is_empty() || rt::support(old, whole) == rt::support(new, whole)) {
+    let (was, now) = (rt::doc_tests(old), rt::doc_tests(new));
+    if was != now {
+        let (a, b) = key_difference(&was, &now);
+        r.note(
+            Status::SignOff,
+            format!("test in a doc comment changed in {path}: `{a}` became `{b}`"),
+        );
+    }
+    let helpers = rt::support(new, whole);
+    if old.is_empty() {
+        if n.is_empty() && !helpers.is_empty() {
+            r.note(
+                Status::SignOff,
+                format!("new test support file (helpers, constants, fixtures): {path}"),
+            );
+        }
+    } else if rt::support(old, whole) != helpers {
         r.note(
             Status::SignOff,
             format!("test support code (helpers, constants, imports) changed in {path}"),
@@ -189,16 +212,8 @@ pub fn run(repo: &Path, base: &str, head: &str, c: &Config) -> Result<Report, St
         let is_test = any_glob(&c.tests, p);
         let is_harness = any_glob(&c.harness, p);
         let is_proof = any_glob(&c.proofs, p);
-        let old = if ch.kind == 'A' {
-            String::new()
-        } else {
-            show(repo, base, p)?
-        };
-        let new = if ch.kind == 'D' {
-            String::new()
-        } else {
-            show(repo, head, p)?
-        };
+        let old = ch.old_text(repo, base)?;
+        let new = ch.new_text(repo, head)?;
         let what = match ch.kind {
             'A' => "added",
             'D' => "REMOVED",
