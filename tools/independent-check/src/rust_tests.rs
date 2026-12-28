@@ -343,6 +343,7 @@ fn is_test_attr(a: &str) -> bool {
     last == "test" || last == "rstest" || last == "test_case"
 }
 
+/// `#[cfg(...)]` that names `test`: a test may rely on the item, also when other builds have it.
 fn is_test_module_attr(a: &str) -> bool {
     a.starts_with("#[cfg(") && !a.contains("not(test") && {
         let b = a.as_bytes();
@@ -351,14 +352,59 @@ fn is_test_module_attr(a: &str) -> bool {
     }
 }
 
-/// Byte ranges of `#[cfg(test)]` items, outermost only.
+/// Is `cfg` always `value` in a build without `test`, whatever else is set? `cfg` has no spaces.
+fn settled(cfg: &str, value: bool) -> bool {
+    if cfg == "test" {
+        return !value;
+    }
+    let Some((name, args)) = cfg.strip_suffix(')').and_then(|c| c.split_once('(')) else {
+        return false;
+    };
+    let (mut depth, mut from, mut parts) = (0i64, 0, Vec::new());
+    for (i, c) in args.char_indices() {
+        match c {
+            '(' => depth += 1,
+            ')' => depth -= 1,
+            ',' if depth == 0 => {
+                parts.push(&args[from..i]);
+                from = i + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(&args[from..]);
+    parts.retain(|p| !p.is_empty());
+    let mut each = parts.iter().map(|p| settled(p, value != (name == "not")));
+    match name {
+        "not" => parts.len() == 1 && each.all(|x| x),
+        // One false part settles `all` as false; one true part settles `any` as true.
+        "all" if !value => each.any(|x| x),
+        "any" if value => each.any(|x| x),
+        "all" | "any" => each.all(|x| x),
+        _ => false,
+    }
+}
+
+/// `#[cfg(...)]` that no build without `test` has. `any(test, unix)` is not one: that code is used.
+fn is_test_only_attr(a: &str) -> bool {
+    a.strip_prefix("#[cfg(")
+        .and_then(|x| x.strip_suffix(")]"))
+        .is_some_and(|x| settled(x.trim_end_matches(','), false))
+}
+
+/// Byte ranges of the items that only a test build has, outermost only.
 pub fn test_regions(text: &str) -> Vec<(usize, usize)> {
+    regions(text, is_test_only_attr)
+}
+
+/// Byte ranges of the items whose attribute is `wanted`, outermost only.
+fn regions(text: &str, wanted: fn(&str) -> bool) -> Vec<(usize, usize)> {
     let m = mask(text);
     let mut out = Vec::new();
     let mut i = 0;
     while i < m.len() {
         match attribute(&m, i) {
-            Some((a, _)) if is_test_module_attr(&a) => {
+            Some((a, _)) if wanted(&a) => {
                 let end = item_end(&m, i);
                 out.push((i, end));
                 i = end;
@@ -445,13 +491,13 @@ pub fn test_fns(text: &str) -> BTreeMap<String, TestFn> {
 
 /// Test support: the test regions (or the whole file) with the test functions taken out.
 pub fn support(text: &str, whole: bool) -> String {
-    let regions = if whole {
+    let found = if whole {
         vec![(0, text.len())]
     } else {
-        test_regions(text)
+        regions(text, is_test_module_attr)
     };
     let mut out = String::new();
-    for (a, b) in regions {
+    for (a, b) in found {
         out.push_str(&without_tests(&text[a..b]));
         out.push('\n');
     }
@@ -596,6 +642,37 @@ mod tests {
         let r = test_code(s);
         assert_eq!(r.len(), 1);
         assert_eq!(&s[r[0].0..r[0].1], "#[test]\nfn t() {}");
+    }
+
+    #[test]
+    fn only_code_that_no_other_build_has_is_test_only() {
+        for a in [
+            "test",
+            "all(test,unix)",
+            "all(unix,any(test))",
+            "any(test,all(test,unix))",
+            "not(not(test))",
+            "not(any(not(test),unix))",
+        ] {
+            assert!(is_test_only_attr(&format!("#[cfg({a})]")), "{a}");
+        }
+        for a in [
+            "any(test,unix)",
+            "not(test)",
+            "unix",
+            "all(any(test,unix),windows)",
+            "any(not(test),test)",
+            "all()",
+            "any()",
+            "feature=",
+        ] {
+            // `any()` is never built at all, so nothing is lost by calling it test code.
+            assert_eq!(
+                is_test_only_attr(&format!("#[cfg({a})]")),
+                a == "any()",
+                "{a}"
+            );
+        }
     }
 
     #[test]

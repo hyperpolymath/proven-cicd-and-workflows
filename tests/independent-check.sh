@@ -213,6 +213,17 @@ start; sed -i 's/#\[test\]/#[test]\n#[ignore]/; s/^pub fn accepts/#[mutants::ski
 want 'the same for the locked files' locked needs_sign_off 'kept out of the breakages'
 base=$first
 
+start; printf '#[cfg(any(test, unix))]\npub fn wide() -> usize { 1 }\n' >> "$p/src/lib.rs"; g add -A; g commit -qm wide; first=$base; base=$(g rev-parse HEAD)
+sed -i 's/usize { 1 }/usize { 2 }/' "$p/src/lib.rs"
+want 'code that is built for tests and for use' breakages fail 'no test notices when this part is undone'
+want 'the same code, which a test may rely on' locked needs_sign_off 'test support code'
+base=$first
+# The project's only test program quits before it reports, once the fix is undone.
+start; rm -r "$p/tests"; sed -i '/^#\[cfg(test)\]/,$d' "$p/src/lib.rs"; printf 'pub fn stop() { std::process::exit(1) }\n' >> "$p/src/lib.rs"; mkdir "$p/tests"; printf '#[test]\nfn it_goes_on() { demo::stop() }\n' > "$p/tests/only.rs"; g add -A; g commit -qm only; first=$base; base=$(g rev-parse HEAD)
+sed -i 's/{ std::process::exit(1) }/{}/' "$p/src/lib.rs"
+want 'CONTROL a fix for a program that quits' breakages pass '1 part(s) undone: 1 noticed'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

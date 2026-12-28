@@ -110,7 +110,15 @@ pub fn run_logged(
     wait(child, limit)
 }
 
-/// `Err` when the test program could not be built: that says nothing about the code.
+/// Did `cargo` start a test program? It does so only when every one of them is built.
+fn started(log: &str) -> bool {
+    log.lines()
+        .filter_map(|l| l.trim().strip_prefix("Running "))
+        .any(|l| l.contains(" (") && !l.starts_with('`'))
+}
+
+/// `Err` when no test program was built or none has a test: that says nothing about the code. A
+/// program that quits before its first result is a run without results that failed.
 pub fn run_tests(
     dir: &Path,
     cmd: &[String],
@@ -128,7 +136,8 @@ pub fn run_tests(
         success: status.is_some_and(|s| s.success()),
         timed_out: status.is_none(),
     };
-    if run.results.is_empty() && !run.timed_out {
+    let quit = !run.success && started(&text);
+    if run.results.is_empty() && !run.timed_out && !quit {
         return Err(format!(
             "no test ran: {}",
             text.lines().last().unwrap_or("no output")
@@ -173,6 +182,21 @@ mod tests {
         assert_eq!(r[&("a_b src/lib.rs".into(), "y".into())], Failed);
         assert_eq!(r[&("a_b src/lib.rs".into(), "z".into())], Ignored);
         assert!(r.keys().any(|k| k.0 == "doc:a"));
+    }
+
+    #[test]
+    fn a_program_that_quits_is_not_one_that_was_not_built() {
+        let run = |script: &str, n: u8| {
+            let log = std::env::temp_dir().join(format!("ic-quit-{n}-{}", std::process::id()));
+            let cmd = ["sh", "-c", script].map(String::from);
+            let r = run_tests(Path::new("."), &cmd, &log, None);
+            let _ = fs::remove_file(&log);
+            r
+        };
+        let quits = "echo '     Running tests/a.rs (target/debug/deps/a-01)'; exit 1";
+        assert!(run(quits, 1).unwrap().stopped_early());
+        assert!(run("echo 'error: no such command'; exit 1", 2).is_err());
+        assert!(run("echo '     Running tests/a.rs (target/debug/deps/a-01)'", 3).is_err());
     }
 
     #[test]
