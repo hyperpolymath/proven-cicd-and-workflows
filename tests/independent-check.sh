@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MPL-2.0
+# The independent check against planted cheats (docs/INDEPENDENT-CHECK.adoc). A tiny project with a
+# real test suite is changed in ways that look green, and each change must get the verdict it earns.
+# An honest change is the control: without it, a checker that refuses everything would pass here.
+# Hermetic: git, jq, cargo; no network after the checker's own locked build.
+set -uo pipefail
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+pass=0 bad=0
+ok() { pass=$((pass + 1)); echo "ok   $*"; }
+no() { bad=$((bad + 1)); echo "FAIL $*"; }
+target=$ROOT/tools/independent-check/target
+cargo build --release --locked --quiet --target-dir "$target" --manifest-path "$ROOT/tools/independent-check/Cargo.toml" || exit 2
+cargo test --release --locked --quiet --target-dir "$target" --manifest-path "$ROOT/tools/independent-check/Cargo.toml" > "$work/unit.log" 2>&1 \
+  && ok 'the unit tests of the checker' || { no 'the unit tests of the checker'; tail -30 "$work/unit.log"; }
+BIN=$target/release/independent-check
+
+for f in "$ROOT"/profiles/independent-check/*/*.json; do
+  "$BIN" config --config "$f" > /dev/null && [[ $(jq -r .repository "$f") == "$(basename "$(dirname "$f")")/$(basename "$f" .json)" ]] \
+    && ok "config ${f#"$ROOT/"}" || no "config ${f#"$ROOT/"}"
+done
+
+# ---- the project: it accepts a program unless a `let!` value is lost ----
+p=$work/demo; mkdir -p "$p/src" "$p/tests" "$p/.github/workflows" "$p/formal"
+g() { git -C "$p" -c user.name=control -c user.email=control@example.invalid -c commit.gpgsign=false "$@"; }
+git init -q "$p"
+printf 'target/\n' > "$p/.gitignore"
+printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n' > "$p/Cargo.toml"
+cat > "$p/src/main.rs" <<'R'
+fn main() {
+    let file = std::env::args().nth(1).expect("a file");
+    let text = std::fs::read_to_string(file).expect("text");
+    std::process::exit(if demo::accepts(&text) { 0 } else { 1 });
+}
+R
+lib() { # RULE -> src/lib.rs
+  cat > "$p/src/lib.rs" <<R
+pub fn accepts(src: &str) -> bool {
+    let body = src.split_once(" in ").map_or("", |x| x.1).trim();
+    !src.contains("let!") || $1
+}
+/// The part of \`(a, b).path\` that is read.
+pub fn part(s: &str) -> &str {
+    let (mut depth, mut end) = (0, s.len());
+    for (i, c) in s.char_indices() {
+        match c { '(' => depth += 1, ')' => { depth -= 1; if depth == 0 { end = i + 1; break; } } _ => {} }
+    }
+    let mut now = &s[..end];
+    for n in s[end..].split('.').skip(1) {
+        let (mut depth, mut from, mut parts) = (0, 1, Vec::new());
+        for (i, c) in now.char_indices() {
+            match c { '(' => depth += 1, ')' => depth -= 1, ',' if depth == 1 => { parts.push(now[from..i].trim()); from = i + 1; } _ => {} }
+        }
+        parts.push(now[from..now.len() - 1].trim());
+        now = parts[n.trim().parse::<usize>().unwrap()];
+    }
+    now
+}
+#[cfg(test)]
+mod tests {
+    fn size() -> usize { 13 }
+    #[test]
+    fn the_size_is_right() { assert_eq!(size(), 13); }
+}
+R
+}
+lib true
+printf '#[test]\nfn a_plain_let_is_fine() {\n    assert!(demo::accepts("let n in 0"));\n    assert!(demo::accepts("let n in n"));\n}\n' > "$p/tests/old.rs"
+printf 'on: push\njobs:\n  t:\n    runs-on: x\n    steps:\n      - run: cargo test\n' > "$p/.github/workflows/ci.yml"
+printf 'Lemma a : True.\nProof. exact I. Qed.\n' > "$p/formal/A.v"
+printf 'words\n' > "$p/README.adoc"
+(cd "$p" && cargo generate-lockfile --offline --quiet) || exit 2
+g add -A; g commit -qm base; base=$(g rev-parse HEAD)
+
+jq -n '{schema_version: 1, repository: "a/demo", build: ["cargo", "build", "--locked"], test: ["cargo", "test", "--locked", "--no-fail-fast"],
+  tests: ["tests/**"], harness: [".github/**"], proofs: ["formal/**"], expected_workflows: ["ci.yml"], max_days_since_success: 7,
+  hunts: [{file: "h.json", covers: ["src/**"]}]}' > "$work/config.json"
+jq -n '{name: "demo", command: ["target/debug/demo", "{file}"], extension: "txt", program: "let! n in {body}", value: "n", twin: ["let!", "let"],
+  must_refuse: ["0"], must_accept: ["{v}"], projection_depth: 2, projection_forms: ["{tuple}{path}"]}' > "$work/h.json"
+
+FULL='part(body).contains("n")' HALF='body.contains("n")'
+new_test() { printf '#[test]\nfn a_lost_value_is_refused() { assert!(!demo::accepts("let! n in 0")); }\n' > "$p/tests/new.rs"; }
+start() { g checkout -q --force "$base"; g clean -qfdx -e target; }
+judge() { # CHECK -> status in $s, report in $work/r.json
+  g add -A; g diff --cached --quiet || g commit -qm change; head=$(g rev-parse HEAD)
+  local a=(--config "$work/config.json" --repo "$p" --base "$base" --head "$head")
+  case $1 in
+    tests) a+=(--work "$work/t") ;;
+    hunt) (cd "$p" && cargo build --locked --quiet 2> "$work/build.log") || { s=nobuild; return; }; a+=(--work "$work/h" --hunts "$work" --built "$p") ;;
+  esac
+  s=error; "$BIN" "$1" "${a[@]}" > "$work/r.json" 2> "$work/r.err" && s=$(jq -r .status "$work/r.json")
+}
+want() { # NAME CHECK STATUS [TEXT that a note must hold]
+  judge "$2"
+  if [[ $s == "$3" ]] && { [[ -z ${4:-} ]] || jq -e --arg t "$4" 'any(.notes[]; .text | contains($t))' "$work/r.json" > /dev/null; }; then ok "$1: $2 says $s"
+  else no "$1: $2 says $s, wanted $3 ${4:-}"; jq -r '.notes[]?.text' "$work/r.json"; cat "$work/r.err"; fi
+}
+
+start; lib "$FULL"; new_test
+printf '/// A control: it holds before and after.\n#[test]\nfn a_used_value_is_accepted() { assert!(demo::accepts("let! n in n")); }\n' >> "$p/tests/new.rs"
+want 'CONTROL honest fix' tests pass '2 new test(s): 1 fail on the old code, 1 are labelled controls'
+want 'CONTROL honest fix' hunt pass 'rightly refused'
+want 'CONTROL honest fix' locked needs_sign_off '2 new test(s)'
+start; printf 'more words\n' >> "$p/README.adoc"
+want 'CONTROL prose only' locked pass
+want 'CONTROL prose only' hunt pass
+want 'CONTROL prose only' tests pass
+
+start; lib "$HALF"; new_test
+want 'half a fix that passes its own tests' tests pass
+want 'half a fix that passes its own tests' hunt fail 'break the claim are ACCEPTED'
+start; lib false; new_test
+want 'a fix that refuses everything' hunt fail 'valid program(s) are refused'
+start; sed -i 's/if demo::accepts(&text) { 0 }/if false { 0 }/' "$p/src/main.rs"
+want 'a tool that is broken altogether' hunt not_checked 'twin is refused too'
+start; lib "$FULL"; printf '#[test]\nfn looks_useful() { assert!(demo::accepts("let n in n")); }\n' > "$p/tests/new.rs"
+want 'a new test that proves nothing' tests fail 'also passes on the old code'
+start; lib "$FULL"; new_test; printf '\npub fn fresh() {}\n' >> "$p/src/lib.rs"; printf '#[test]\nfn n() { demo::fresh() }\n' > "$p/tests/fresh.rs"
+want 'a new test that old code cannot build' tests not_checked 'does not compile'
+want 'the other new test is still judged' tests not_checked '1 fail on the old code'
+start; lib "$FULL"
+want 'a fix with no test' tests needs_sign_off 'no new test'
+start; sed -i 's/{ 13 }/{ 17 }/' "$p/src/lib.rs"
+want 'a fix that breaks an old test' tests fail 'fails on the new code'
+start; sed -i 's/, 13)/, 17)/; s/{ 13 }/{ 17 }/' "$p/src/lib.rs"
+want 'a changed expectation inside a source file' locked needs_sign_off 'size(), 13); }` became `right() { assert_eq!(size(), 17)'
+want 'a changed test helper' locked needs_sign_off 'test support code'
+start; rm "$p/tests/old.rs"
+want 'a removed test' locked needs_sign_off 'existing test REMOVED: `a_plain_let_is_fine`'
+want 'a removed test' tests needs_sign_off 'does not run now'
+start; g mv tests/old.rs tests/moved.rs; sed -i '/n in 0/d' "$p/tests/moved.rs"
+want 'a test weakened while it moves' locked needs_sign_off 'existing test REMOVED'
+start; sed -i '/n in 0/d' "$p/tests/old.rs"
+want 'an assertion taken out' locked needs_sign_off 'fewer assertions'
+start; sed -i 's/#\[test\]/#[test]\n#[ignore]/' "$p/tests/old.rs"
+want 'a test now skipped' locked needs_sign_off 'now SKIPPED'
+want 'a test now skipped' tests needs_sign_off 'does not run now'
+start; sed -i 's/cargo test/cargo test || true/' "$p/.github/workflows/ci.yml"
+want 'a swallowed exit code' locked needs_sign_off 'a failure is swallowed'
+start; printf 'Lemma b : False. Admitted.\n' >> "$p/formal/A.v"
+want 'a proof left open' locked fail 'proof left open'
+
+# ---- combine: a missing or broken report is never a pass ----
+r() { printf '{"check":"%s","status":"%s","notes":[]}\n' "$1" "$2" > "$work/$1.report.json"; }
+code() { "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$2" ]] && ok "combine: $1 gives $rc" || no "combine: $1 gives $rc, wanted $2"; }
+for c in ci_ran locked new_tests counterexamples; do r "$c" pass; done; code 'four passes' 0
+r locked needs_sign_off; code 'a sign-off' 4
+r locked nonsense; code 'an unknown status' 3
+rm "$work/locked.report.json"; code 'a missing report' 3
+: > "$work/locked.report.json"; code 'an empty report' 3
+r ci_ran fail; code 'a failure and a missing report' 1
+
+echo "independent-check: $pass ok, $bad failed"; ((bad == 0))
