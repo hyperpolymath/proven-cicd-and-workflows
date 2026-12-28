@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "repository": "hyperpolymath/ephapax",
+  "build": ["cargo", "build", "--locked", "-p", "ephapax-cli"],
+  "test": ["cargo", "test", "--locked", "--workspace", "--no-fail-fast"],
+  "tests": ["**/tests/**", "test/**", "conformance/**"],
+  "harness": [".github/**", "scripts/**", "formal/scripts/**", "**/Justfile", "contractile.just", "mise.toml", ".cargo/**"],
+  "proofs": ["formal/**", "idris2/**", "**/*.v", "**/*.idr"],
+  "expected_workflows": ["rust-ci.yml", "coq-build.yml"],
+  "max_days_since_success": 7,
+  "hunts": [
+    {"file": "hyperpolymath/ephapax/promise.json", "covers": ["src/ephapax-typing/**", "src/ephapax-surface/**", "src/ephapax-desugar/**", "src/ephapax-parser/**"]}
+  ]
+}

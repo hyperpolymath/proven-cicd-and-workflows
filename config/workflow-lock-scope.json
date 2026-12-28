@@ -62,6 +62,11 @@
       "reason": "Narrow real-tool canary pinned to a published suite commit; not lock-map onboarding or broad consumer rollout."
     },
     {
+      "path": ".github/workflows/independent-check.yml",
+      "mode": "immutable",
+      "reason": "Hand-started report on one pull request; full-SHA actions. The job that runs the change has no secret and hands over only its two reports."
+    },
+    {
       "path": ".github/workflows/kanren-gate.yml",
       "mode": "immutable",
       "reason": "Full-SHA source references outside the existing lock map; remote closure is not certified by this scope guard."
