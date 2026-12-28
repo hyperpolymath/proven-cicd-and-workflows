@@ -11,7 +11,7 @@
 //! RUNS the code of the change: use it only where there is no secret.
 
 use crate::common::{changes, git, text, Config, Report, Status};
-use crate::runner::{run_logged, run_tests, Worktree};
+use crate::runner::{run_logged, run_tests, Run, Worktree};
 use crate::rust_tests as rt;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -190,6 +190,13 @@ fn parts(
             );
             continue;
         }
+        if ch.kind == 'T' {
+            r.note(
+                Status::NotChecked,
+                format!("{p} became another type of file, and that was not undone"),
+            );
+            continue;
+        }
         if ch.kind == 'D' {
             r.note(
                 Status::NotChecked,
@@ -228,7 +235,20 @@ fn parts(
                 p,
             ],
         )?;
-        out.extend(parts_of(p, &old, &new, &String::from_utf8_lossy(&diff)));
+        let diff = String::from_utf8_lossy(&diff);
+        let head_lines = || diff.lines().take_while(|l| !l.starts_with("@@ "));
+        if head_lines().any(|l| l.starts_with("old mode ")) {
+            r.note(
+                Status::NotChecked,
+                format!("the mode of {p} changed, and that was not undone"),
+            );
+        } else if head_lines().count() == diff.lines().count() {
+            r.note(
+                Status::NotChecked,
+                format!("{p} changed, but no line of it did, so it was not broken"),
+            );
+        }
+        out.extend(parts_of(p, &old, &new, &diff));
     }
     Ok(out)
 }
@@ -316,12 +336,30 @@ enum Broken {
     NotRun,
 }
 
+fn last_phase(outcome: &Value) -> Option<&str> {
+    outcome["phase_results"].as_array()?.last()?["phase"].as_str()
+}
+
+/// What a run on broken code shows. `ended`: the time for the whole check is over.
+fn shown(run: Result<Run, String>, ended: bool) -> Broken {
+    match run {
+        Err(_) => Broken::Unbuilt,
+        Ok(x) if x.success => Broken::Survived,
+        // Stopped by the end of the whole check, or before any test program ran.
+        Ok(x) if x.timed_out && (ended || !x.started) => Broken::NotRun,
+        Ok(_) => Broken::Noticed,
+    }
+}
+
 /// What `cargo-mutants` recorded. It writes the file as it goes, so a stopped run still counts.
 fn outcomes(text: &str) -> Vec<(Mutant, Broken)> {
     let v: Value = serde_json::from_str(text).unwrap_or(Value::Null);
     let one = |o: &Value| {
         let b = match o["summary"].as_str()? {
-            "CaughtMutant" | "Timeout" => Broken::Noticed,
+            "CaughtMutant" => Broken::Noticed,
+            // Only a test that hangs notices something; a build that hangs does not.
+            "Timeout" if last_phase(o) == Some("Test") => Broken::Noticed,
+            "Timeout" => Broken::NotRun,
             "MissedMutant" => Broken::Survived,
             "Unviable" => Broken::Unbuilt,
             _ => return None,
@@ -477,13 +515,7 @@ impl Bench<'_> {
             Some(limit.min(self.left())),
         );
         self.restore()?;
-        Ok(match run {
-            Err(_) => Broken::Unbuilt,
-            Ok(x) if x.success => Broken::Survived,
-            // Stopped by the end of the whole check, not by a test program that hangs.
-            Ok(x) if x.timed_out && self.left().is_zero() => Broken::NotRun,
-            Ok(_) => Broken::Noticed,
-        })
+        Ok(shown(run, self.left().is_zero()))
     }
 
     fn small(&self, cmd: Vec<String>, limit: Duration) -> Result<Vec<(Mutant, Broken)>, String> {
@@ -679,6 +711,21 @@ mod tests {
     }
 
     #[test]
+    fn a_build_that_hangs_is_not_noticed_by_a_test() {
+        let run = |script: &str, n: u8| {
+            let log = std::env::temp_dir().join(format!("ic-slow-{n}-{}", std::process::id()));
+            let cmd = ["sh", "-c", script].map(String::from);
+            let r = run_tests(Path::new("."), &cmd, &log, Some(Duration::from_millis(300)));
+            let _ = fs::remove_file(&log);
+            r
+        };
+        let hangs = "echo '     Running tests/a.rs (target/debug/deps/a-01)'; sleep 60";
+        assert_eq!(shown(run("sleep 60", 1), false), NotRun);
+        assert_eq!(shown(run(hangs, 2), false), Noticed);
+        assert_eq!(shown(run(hangs, 3), true), NotRun);
+    }
+
+    #[test]
     fn a_breakage_that_did_not_run_or_build_is_not_evidence() {
         assert_eq!(status(Unbuilt, &[Unbuilt]), Status::NotChecked);
         assert_eq!(status(Unbuilt, &[Noticed]), Status::Pass);
@@ -743,6 +790,13 @@ mod tests {
         let o = r#"{"outcomes":[{"scenario":"Baseline","summary":"Success"},{"scenario":{"Mutant":{"file":"a.rs","name":"n","span":{"start":{"line":2},"end":{"line":3}}}},"summary":"MissedMutant"}]}"#;
         assert_eq!(outcomes(o).len(), 1);
         assert_eq!(outcomes(o)[0].1, Survived);
+        for (phase, wanted) in [("Build", NotRun), ("Test", Noticed)] {
+            let slow = o.replace(
+                r#""summary":"MissedMutant""#,
+                &format!(r#""summary":"Timeout","phase_results":[{{"phase":"{phase}"}}]"#),
+            );
+            assert_eq!(outcomes(&slow)[0].1, wanted, "{phase}");
+        }
         assert!(outcomes("").is_empty());
     }
 }

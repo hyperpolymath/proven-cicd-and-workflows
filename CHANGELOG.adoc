@@ -11,8 +11,8 @@
   `docs/INDEPENDENT-CHECK.adoc`.
 * It breaks each part of the fix on purpose, one at a time, and fails when no test notices. Small changes come from a pinned
   `cargo-mutants`.
-* An outside review found six ways past the first version. Two later reviews found
-  five more in the breakages. All are closed, and each is a case in `tests/independent-check.sh`.
+* An outside review found six ways past the first version. Later reviews found
+  more in the breakages. All are closed, and each is a case in `tests/independent-check.sh`.
 
 === Added: an applier for the OTP pin in copied Hypatia lanes (2026-12-26)
 

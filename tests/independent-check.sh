@@ -224,6 +224,10 @@ sed -i 's/{ std::process::exit(1) }/{}/' "$p/src/lib.rs"
 want 'CONTROL a fix for a program that quits' breakages pass '1 part(s) undone: 1 noticed'
 base=$first
 
+start; printf '#!/bin/sh\n' > "$p/tool"; chmod +x "$p/tool"; g add -A; g commit -qm tool; first=$base; base=$(g rev-parse HEAD); chmod -x "$p/tool"
+want 'a file that can no longer be run' breakages not_checked 'the mode of tool changed'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

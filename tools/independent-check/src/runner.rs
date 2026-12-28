@@ -60,6 +60,8 @@ pub struct Run {
     pub results: Results,
     pub success: bool,
     pub timed_out: bool,
+    /// A test program ran, so the build was over.
+    pub started: bool,
 }
 
 impl Run {
@@ -135,8 +137,9 @@ pub fn run_tests(
         results: parse(&text),
         success: status.is_some_and(|s| s.success()),
         timed_out: status.is_none(),
+        started: started(&text),
     };
-    let quit = !run.success && started(&text);
+    let quit = !run.success && run.started;
     if run.results.is_empty() && !run.timed_out && !quit {
         return Err(format!(
             "no test ran: {}",
