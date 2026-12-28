@@ -123,11 +123,19 @@ pub fn run_into(
     wait(child, limit)
 }
 
-/// Did `cargo` start a test program? It does so only when every one of them is built.
+/// Did `cargo` start a test program? It does so only when every one of them is built. The tests in
+/// doc comments have no program of their own: they started when `rustdoc` says how many it runs.
 fn started(log: &str) -> bool {
-    log.lines()
-        .filter_map(|l| l.trim().strip_prefix("Running "))
-        .any(|l| l.contains(" (") && !l.starts_with('`'))
+    let program = |l: &str| {
+        l.strip_prefix("Running ")
+            .is_some_and(|l| l.contains(" (") && !l.starts_with('`'))
+    };
+    let mut lines = log.lines().map(str::trim);
+    let docs = lines
+        .clone()
+        .skip_while(|l| !l.starts_with("Doc-tests "))
+        .any(|l| l.starts_with("running ") && l.contains(" test") && l != "running 0 tests");
+    docs || lines.any(program)
 }
 
 /// `Err` when no test program was built or none has a test: that says nothing about the code. A
@@ -186,6 +194,18 @@ impl Drop for Worktree<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tests_in_doc_comments_start_too() {
+        let building = "   Compiling demo v0.1.0\n   Doc-tests demo\n";
+        assert!(!started(building));
+        assert!(!started(&format!("{building}\nrunning 0 tests\n")));
+        assert!(started(&format!("{building}\nrunning 1 test\n")));
+        assert!(started(
+            "     Running tests/a.rs (target/debug/deps/a-01)\n"
+        ));
+        assert!(!started("     Running `rustc a.rs (x)`\n"));
+    }
     use Outcome::{Failed, Ignored, Ok as Passed};
 
     #[test]

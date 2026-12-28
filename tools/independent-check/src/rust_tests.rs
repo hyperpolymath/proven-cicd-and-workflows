@@ -313,6 +313,42 @@ fn module_path(m: &[u8], at: usize) -> String {
     out.join("::")
 }
 
+/// The modules that `#[path = "..."] mod name;` takes from a file of any name: the path as written,
+/// and the module inside this file.
+pub fn path_modules(text: &str) -> Vec<(String, String)> {
+    let m = mask(text);
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < m.len() {
+        let (start, mut path, mut j) = (i, None, i);
+        while let Some((a, end)) = attribute(&m, j) {
+            if a.starts_with("#[path=") {
+                path = text[j..end].split('"').nth(1);
+            }
+            j = end;
+            while j < m.len() && m[j].is_ascii_whitespace() {
+                j += 1;
+            }
+        }
+        i = if j == start { i + 1 } else { j };
+        let Some(path) = path else {
+            continue;
+        };
+        let item = String::from_utf8_lossy(&m[j..item_end(&m, j)]).into_owned();
+        let mut words = item.trim_end_matches(';').split_whitespace();
+        if let Some(name) = words.find(|w| *w == "mod").and_then(|_| words.next()) {
+            let above = module_path(&m, start);
+            let name = name.trim_start_matches("r#");
+            let module = if above.is_empty() {
+                name.to_string()
+            } else {
+                format!("{above}::{name}")
+            };
+            out.push((path.to_string(), module));
+        }
+    }
+    out
+}
+
 fn is_ident(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_' || c >= 0x80
 }
@@ -863,6 +899,16 @@ mod tests {
         assert!(!is_test_module_attr("#[cfg(not(test))]"));
         assert!(!is_test_module_attr("#[cfg(feature=\"latest\")]"));
         assert!(is_test_attr("#[tokio::test(flavor)]") && !is_test_attr("#[testing]"));
+    }
+
+    #[test]
+    fn a_module_can_name_its_file() {
+        let s = "#[cfg(test)]\n#[path = \"checks.rs\"]\nmod regression;\nmod a {\n    #[path = \"b/c.rs\"]\n    pub(crate) mod d;\n}\n// #[path = \"no.rs\"] mod no;\nmod plain;\n";
+        let two = |a: &str, b: &str| (a.to_string(), b.to_string());
+        assert_eq!(
+            path_modules(s),
+            [two("checks.rs", "regression"), two("b/c.rs", "a::d")]
+        );
     }
 
     #[test]

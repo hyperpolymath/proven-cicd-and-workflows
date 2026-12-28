@@ -259,6 +259,11 @@ start; printf 'pub mod more;\n' >> "$p/src/lib.rs"; printf 'pub fn untested() ->
 want 'a new module with no test' breakages fail 'src/more.rs:1'
 base=$first
 
+start; first=$base; printf '#[cfg(test)]\n#[path = "checks.rs"]\nmod regression;\n' >> "$p/src/lib.rs"; printf '#[test]\nfn old_one() {}\n' > "$p/src/checks.rs"; g add -A; g commit -qm path; base=$(g rev-parse HEAD)
+sed -i "s/^    !src.contains.*/    !src.contains(\"let!\") || $FULL/" "$p/src/lib.rs"; new_test; printf '/// A control: it holds before and after.\n#[test]\nfn still_there() { assert_eq!(crate::part("n"), "n"); }\n' >> "$p/src/checks.rs"
+want 'CONTROL a control in a file with another name than its module' tests pass '1 are labelled controls'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

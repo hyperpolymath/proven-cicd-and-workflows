@@ -121,9 +121,52 @@ fn may_be(key: &Key, file: &str, inner: &str) -> bool {
     key.1 == format!("{module}::{inner}")
 }
 
+/// A file that a module takes by `#[path]`: the file, the file that says so, and the module there.
+type Named = (String, String, String);
+
+fn named_files(repo: &Path, head: &str) -> Vec<Named> {
+    // `git grep` fails when it finds nothing.
+    let found = git(repo, &["grep", "-lz", "-F", "#[path", head, "--", "*.rs"]).unwrap_or_default();
+    let mut out = Vec::new();
+    for f in String::from_utf8_lossy(&found).split('\0') {
+        let Some(from) = f.strip_prefix(&format!("{head}:")) else {
+            continue;
+        };
+        for (path, module) in rt::path_modules(&show(repo, head, from).unwrap_or_default()) {
+            // Inside an inline module the path starts below a folder of its name.
+            let mut folder: Vec<&str> = from.split('/').collect();
+            folder.pop();
+            let inside: Vec<&str> = module.split("::").collect();
+            folder.extend(&inside[..inside.len() - 1]);
+            for step in path.split('/') {
+                match step {
+                    "." => {}
+                    ".." => drop(folder.pop()),
+                    _ => folder.push(step),
+                }
+            }
+            out.push((folder.join("/"), from.to_string(), module));
+        }
+    }
+    out
+}
+
+/// `may_be`, or the same for a file that says `#[path]` for this one, at most `deep` files up.
+fn may_be_named(key: &Key, file: &str, inner: &str, named: &[Named], deep: usize) -> bool {
+    may_be(key, file, inner)
+        || deep > 0
+            && named
+                .iter()
+                .filter(|n| n.0 == file)
+                .any(|(_, from, module)| {
+                    may_be_named(key, from, &format!("{module}::{inner}"), named, deep - 1)
+                })
+}
+
 /// The results whose test says that it is a control, in its name, or in a comment on or in it.
 /// When more than one test could be the result, each of them must say so.
 fn labelled_controls(repo: &Path, head: &str, files: &[String], res: &Results) -> BTreeSet<Key> {
+    let named = named_files(repo, head);
     let mut defs = Vec::new();
     for f in files {
         let Ok(text) = show(repo, head, f) else {
@@ -135,7 +178,10 @@ fn labelled_controls(repo: &Path, head: &str, files: &[String], res: &Results) -
     }
     res.keys()
         .filter(|k| {
-            let mut found = defs.iter().filter(|(f, _, p)| may_be(k, f, p)).peekable();
+            let mut found = defs
+                .iter()
+                .filter(|(f, _, p)| may_be_named(k, f, p, &named, 8))
+                .peekable();
             found.peek().is_some() && found.all(|d| d.1)
         })
         .cloned()
@@ -414,6 +460,14 @@ mod tests {
         let x = k("x tests/x.rs", "smoke");
         assert!(may_be(&x, "a/tests/x.rs", "smoke"));
         assert!(!may_be(&x, "a/tests/y.rs", "smoke"));
+        let named = [(
+            "src/checks.rs".to_string(),
+            "src/lib.rs".to_string(),
+            "deep".to_string(),
+        )];
+        let lib = &unit;
+        assert!(may_be_named(lib, "src/checks.rs", "tests::t", &named, 8));
+        assert!(!may_be_named(lib, "src/checks.rs", "tests::t", &[], 8));
     }
 
     #[test]
