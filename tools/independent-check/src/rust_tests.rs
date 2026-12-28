@@ -10,68 +10,160 @@ use std::collections::BTreeMap;
 /// One test function: its text with whitespace collapsed, its text as written, and whether it is ignored.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TestFn {
+    /// Path inside the file, such as `tests::name`.
+    pub path: String,
+    /// The comment lines straight above it.
+    pub above: String,
     pub body: String,
     pub raw: String,
     pub ignored: bool,
 }
 
-/// `text` with every comment, string and character literal replaced by spaces of the same length.
-pub fn mask(text: &str) -> Vec<u8> {
-    let b = text.as_bytes();
-    let mut out = b.to_vec();
-    let blank = |out: &mut Vec<u8>, from: usize, to: usize| {
-        for c in out.iter_mut().take(to).skip(from) {
-            if *c != b'\n' {
-                *c = b' ';
-            }
-        }
-    };
-    let mut i = 0;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Code,
+    Comment,
+    Literal,
+}
+
+/// The end of the block comment at `i`. Block comments nest.
+fn block_comment_end(b: &[u8], mut i: usize) -> usize {
+    let mut depth = 0usize;
     while i < b.len() {
-        let start = i;
-        if b[i..].starts_with(b"//") {
-            while i < b.len() && b[i] != b'\n' {
-                i += 1;
-            }
-            blank(&mut out, start, i);
-        } else if b[i..].starts_with(b"/*") {
-            let mut depth = 0usize;
-            while i < b.len() {
-                if b[i..].starts_with(b"/*") {
-                    depth += 1;
-                    i += 2;
-                } else if b[i..].starts_with(b"*/") {
-                    depth -= 1;
-                    i += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    i += 1;
-                }
-            }
-            i = i.min(b.len());
-            blank(&mut out, start, i);
-        } else if let Some(end) = raw_string_end(b, i) {
-            i = end;
-            blank(&mut out, start, i);
-        } else if b[i] == b'"' {
-            i += 1;
-            while i < b.len() && b[i] != b'"' {
-                i += if b[i] == b'\\' { 2 } else { 1 };
-            }
-            i = (i + 1).min(b.len());
-            blank(&mut out, start, i);
-        } else if b[i] == b'\'' {
-            i = char_end(text, i);
-            if i > start + 1 {
-                blank(&mut out, start, i);
+        if b[i..].starts_with(b"/*") {
+            depth += 1;
+            i += 2;
+        } else if b[i..].starts_with(b"*/") {
+            depth -= 1;
+            i += 2;
+            if depth == 0 {
+                break;
             }
         } else {
             i += 1;
         }
     }
+    i.min(b.len())
+}
+
+fn string_end(b: &[u8], mut i: usize) -> usize {
+    i += 1;
+    while i < b.len() && b[i] != b'"' {
+        i += if b[i] == b'\\' { 2 } else { 1 };
+    }
+    (i + 1).min(b.len())
+}
+
+/// The comment or literal that starts at `i`, if one does, and its end.
+fn piece_at(text: &str, i: usize) -> Option<(Kind, usize)> {
+    let b = text.as_bytes();
+    if b[i..].starts_with(b"//") {
+        let len = b[i..].iter().take_while(|c| **c != b'\n').count();
+        return Some((Kind::Comment, i + len));
+    }
+    if b[i..].starts_with(b"/*") {
+        return Some((Kind::Comment, block_comment_end(b, i)));
+    }
+    if let Some(end) = raw_string_end(b, i) {
+        return Some((Kind::Literal, end));
+    }
+    match b[i] {
+        b'"' => Some((Kind::Literal, string_end(b, i))),
+        b'\'' => Some(char_end(text, i))
+            .filter(|end| *end > i + 1)
+            .map(|end| (Kind::Literal, end)),
+        _ => None,
+    }
+}
+
+/// The whole text cut into code, comments and literals, in order.
+fn pieces(text: &str) -> Vec<(Kind, usize, usize)> {
+    let (mut out, mut i, mut code) = (Vec::new(), 0, 0);
+    while i < text.len() {
+        let Some((kind, end)) = piece_at(text, i) else {
+            i += 1;
+            continue;
+        };
+        if code < i {
+            out.push((Kind::Code, code, i));
+        }
+        out.push((kind, i, end));
+        i = end;
+        code = end;
+    }
+    if code < text.len() {
+        out.push((Kind::Code, code, text.len()));
+    }
     out
+}
+
+/// `text` with every comment, string and character literal replaced by spaces of the same length.
+pub fn mask(text: &str) -> Vec<u8> {
+    let mut out = text.as_bytes().to_vec();
+    for (_, a, b) in pieces(text).iter().filter(|p| p.0 != Kind::Code) {
+        for c in out[*a..*b].iter_mut().filter(|c| **c != b'\n') {
+            *c = b' ';
+        }
+    }
+    out
+}
+
+/// `text` with each run of whitespace made one space, but never inside a literal: `"a  b"` and
+/// `"a b"` are different expectations.
+fn squeeze(text: &str, comments: bool) -> String {
+    let mut out = String::new();
+    let mut gap = false;
+    for (kind, a, b) in pieces(text) {
+        if kind == Kind::Literal {
+            if gap && !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(&text[a..b]);
+            gap = false;
+            continue;
+        }
+        if kind == Kind::Comment && !comments {
+            gap = true;
+            continue;
+        }
+        for c in text[a..b].chars() {
+            if c.is_whitespace() {
+                gap = true;
+                continue;
+            }
+            if gap && !out.is_empty() {
+                out.push(' ');
+            }
+            gap = false;
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// The inline modules around byte `at`, such as `tests::deep`.
+fn module_path(m: &[u8], at: usize) -> String {
+    let (mut out, mut i) = (Vec::new(), 0);
+    while i < at {
+        if !m[i..].starts_with(b"mod ") || (i > 0 && is_ident(m[i - 1])) {
+            i += 1;
+            continue;
+        }
+        let name: String = m[i + 4..]
+            .iter()
+            .skip_while(|c| c.is_ascii_whitespace())
+            .take_while(|c| is_ident(**c))
+            .map(|c| *c as char)
+            .collect();
+        let end = item_end(m, i);
+        if end > at {
+            out.push(name);
+            i += 4;
+        } else {
+            i = end.max(i + 1);
+        }
+    }
+    out.join("::")
 }
 
 fn is_ident(c: u8) -> bool {
@@ -202,6 +294,16 @@ pub fn test_regions(text: &str) -> Vec<(usize, usize)> {
     out
 }
 
+fn comments_above(before: &str) -> String {
+    before
+        .lines()
+        .rev()
+        .skip_while(|l| l.trim().is_empty())
+        .take_while(|l| l.trim_start().starts_with("//"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Every test function in the file by name. A name used twice gets `#2`, `#3`, ...
 pub fn test_fns(text: &str) -> BTreeMap<String, TestFn> {
     let m = mask(text);
@@ -238,6 +340,12 @@ pub fn test_fns(text: &str) -> BTreeMap<String, TestFn> {
                     .collect::<String>()
             })
             .unwrap_or_default();
+        let inside = module_path(&m, start);
+        let path = if inside.is_empty() {
+            name.clone()
+        } else {
+            format!("{inside}::{name}")
+        };
         let mut key = name.clone();
         let mut n = 2;
         while out.contains_key(&key) {
@@ -247,7 +355,9 @@ pub fn test_fns(text: &str) -> BTreeMap<String, TestFn> {
         out.insert(
             key,
             TestFn {
-                body: squeeze(&text[start..end]),
+                path,
+                above: comments_above(&text[..start]),
+                body: squeeze(&text[start..end], true),
                 raw: text[start..end].to_string(),
                 ignored,
             },
@@ -269,7 +379,8 @@ pub fn support(text: &str, whole: bool) -> String {
         out.push_str(&without_tests(&text[a..b]));
         out.push('\n');
     }
-    squeeze(&out)
+    // Compare behaviour: a changed comment is not a changed helper.
+    squeeze(&out, false)
 }
 
 fn without_tests(text: &str) -> String {
@@ -296,25 +407,7 @@ fn without_tests(text: &str) -> String {
         }
     }
     out.push_str(&text[kept..]);
-    // Compare behaviour: drop comments, keep string literals.
-    strip_comments(&out)
-}
-
-fn strip_comments(text: &str) -> String {
-    text.lines()
-        .map(|l| {
-            if l.trim_start().starts_with("//") {
-                ""
-            } else {
-                l
-            }
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-fn squeeze(s: &str) -> String {
-    s.split_whitespace().collect::<Vec<_>>().join(" ")
+    out
 }
 
 /// The old file with its test regions replaced by those of the new file, so that new in-file
@@ -377,6 +470,27 @@ mod tests {
         let m = String::from_utf8(mask(s)).unwrap();
         assert!(!m.contains('{') && !m.contains('}'), "{m}");
         assert!(m.contains("let c ="));
+    }
+
+    #[test]
+    fn spaces_count_inside_a_literal_and_nowhere_else() {
+        let a = "#[test]\nfn t() { assert_eq!(f(), \"a b\"); }";
+        let body = |s: &str| test_fns(s)["t"].body.clone();
+        assert_ne!(body(a), body(&a.replace("a b", "a  b")));
+        assert_eq!(body(a), body(&a.replace("{ assert", "{\n    assert")));
+        let help = |s: &str| support(&format!("const S: &str = {s};"), true);
+        assert_ne!(help("\"a b\""), help("\"a  b\""));
+        assert_eq!(help("1"), help("/* why */ 1"));
+    }
+
+    #[test]
+    fn a_test_has_a_path_inside_its_file() {
+        let s = "mod a { fn x() {} }\nmod b { mod c { #[test] fn t() {} } }\n#[test]\nfn u() {}";
+        let t = test_fns(s);
+        assert_eq!(
+            (t["t"].path.as_str(), t["u"].path.as_str()),
+            ("b::c::t", "u")
+        );
     }
 
     #[test]

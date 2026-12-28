@@ -157,6 +157,16 @@ pub struct Config {
     pub hunts: Vec<(String, Vec<String>)>,
 }
 
+impl Config {
+    /// Code that a claim can be about: not a test, not harness, not prose.
+    pub fn is_code(&self, path: &str) -> bool {
+        !any_glob(&self.tests, path)
+            && !any_glob(&self.harness, path)
+            && !path.ends_with(".adoc")
+            && !path.ends_with(".md")
+    }
+}
+
 fn strings(v: &Value, key: &str) -> Result<Vec<String>, String> {
     v[key]
         .as_array()

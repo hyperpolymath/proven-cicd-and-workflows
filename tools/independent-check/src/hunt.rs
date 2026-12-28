@@ -5,7 +5,7 @@
 //! Every program that must be refused has a twin that differs only in the word that makes the
 //! claim apply. The twin must be accepted. Without it, a syntax error would count as a success.
 
-use crate::common::*;
+use crate::common::{any_glob, changes, Config, Report, Status};
 use serde_json::Value;
 use std::fs;
 use std::path::Path;
@@ -210,31 +210,31 @@ pub fn run(
 ) -> Result<Report, String> {
     let mut r = Report::new("counterexamples");
     let changed = changes(repo, base, head)?;
-    let mut any = false;
     for (file, covers) in &c.hunts {
         if !changed.iter().any(|ch| any_glob(covers, &ch.path)) {
             continue;
         }
-        any = true;
         let text = fs::read_to_string(hunts.join(file)).map_err(|e| format!("{file}: {e}"))?;
         let h: Value = serde_json::from_str(&text).map_err(|e| format!("{file}: {e}"))?;
         run_one(&mut r, dir, &h, work)?;
     }
-    if !any {
-        let code = changed.iter().any(|ch| {
-            !any_glob(&c.tests, &ch.path)
-                && !any_glob(&c.harness, &ch.path)
-                && !ch.path.ends_with(".adoc")
-                && !ch.path.ends_with(".md")
-        });
-        if code {
-            r.note(Status::NotChecked, "no hunt covers the files that changed");
-        } else {
-            r.note(
-                Status::Pass,
-                "no code changed, so there is nothing to hunt in",
-            );
-        }
+    // One covered file must not hide another that no hunt looks at.
+    let bare: Vec<&str> = changed
+        .iter()
+        .map(|ch| ch.path.as_str())
+        .filter(|p| c.is_code(p) && !c.hunts.iter().any(|(_, covers)| any_glob(covers, p)))
+        .collect();
+    if !bare.is_empty() {
+        r.note(
+            Status::NotChecked,
+            format!("no hunt covers {}", bare.join(", ")),
+        );
+    }
+    if r.notes.is_empty() {
+        r.note(
+            Status::Pass,
+            "no code changed, so there is nothing to hunt in",
+        );
     }
     Ok(r)
 }

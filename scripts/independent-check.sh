@@ -111,7 +111,6 @@ report() {
   bin
   local files=()
   shopt -s nullglob; files=("$1"/*.report.json)
-  ((${#files[@]})) || die "no report in $1"
   "$BIN" combine "${files[@]}"
 }
 

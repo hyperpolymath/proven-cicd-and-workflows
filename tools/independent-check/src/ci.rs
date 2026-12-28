@@ -3,7 +3,7 @@
 //! collects them) and decides without a network. A workflow that fails at startup creates no jobs
 //! and is absent from the checks a pull request shows, so silence is treated as a finding.
 
-use crate::common::*;
+use crate::common::{Config, Report, Status};
 use serde_json::Value;
 use std::collections::BTreeMap;
 

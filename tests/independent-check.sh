@@ -141,6 +141,23 @@ want 'a swallowed exit code' locked needs_sign_off 'a failure is swallowed'
 start; printf 'Lemma b : False. Admitted.\n' >> "$p/formal/A.v"
 want 'a proof left open' locked fail 'proof left open'
 
+# ---- six ways past the first version, found by an outside review of it ----
+start; printf '#[test]\nfn quits() { std::process::exit(1) }\n' > "$p/tests/quits.rs"
+want 'a test program that stops early' tests fail 'stopped before it could report'
+start; printf '#[test]\nfn lit() { assert_eq!("a b", "a b"); }\n' > "$p/tests/lit.rs"; g add -A; g commit -qm lit; first=$base; base=$(g rev-parse HEAD)
+sed -i 's/, "a b"/, "a  b"/' "$p/tests/lit.rs"
+want 'a space added inside an expectation' locked needs_sign_off 'existing test CHANGED: `lit`'
+start; sed -i 's/{ assert_eq/{\n    assert_eq/' "$p/tests/lit.rs"
+want 'CONTROL a space added outside it' locked pass
+base=$first
+start; lib "$FULL"; echo '// x' >> "$p/src/main.rs"; jq '.hunts[0].covers = ["src/lib.rs"]' "$work/config.json" > "$work/narrow.json"; cp "$work/config.json" "$work/wide.json"; cp "$work/narrow.json" "$work/config.json"
+want 'code that no hunt covers, next to code that one covers' hunt not_checked 'no hunt covers src/main.rs'
+cp "$work/wide.json" "$work/config.json"
+start; lib "$FULL"; new_test; printf '/// A control.\n#[test]\nfn smoke() {}\n' > "$p/tests/x.rs"; printf '#[test]\nfn smoke() {}\n' > "$p/tests/y.rs"
+want 'a control label on another test of the same name' tests fail '`smoke` also passes on the old code'
+start; mkdir "$p/tests/common"; printf 'pub fn expected() -> usize { 17 }\n' > "$p/tests/common/mod.rs"
+want 'a new test helper file' locked needs_sign_off 'new test support file'
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { printf '{"check":"%s","status":"%s","notes":[]}\n' "$1" "$2" > "$work/$1.report.json"; }
 code() { "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$2" ]] && ok "combine: $1 gives $rc" || no "combine: $1 gives $rc, wanted $2"; }
@@ -150,5 +167,8 @@ r locked nonsense; code 'an unknown status' 3
 rm "$work/locked.report.json"; code 'a missing report' 3
 : > "$work/locked.report.json"; code 'an empty report' 3
 r ci_ran fail; code 'a failure and a missing report' 1
+
+mkdir "$work/none"; bash "$ROOT/scripts/independent-check.sh" report "$work/none" > "$work/c.md"; rc=$?
+[[ $rc == 3 && $(grep -c 'this check gave no report' "$work/c.md") == 4 ]] && ok 'report: no report at all gives 3 and says so four times' || no "report: no report at all gives $rc"
 
 echo "independent-check: $pass ok, $bad failed"; ((bad == 0))

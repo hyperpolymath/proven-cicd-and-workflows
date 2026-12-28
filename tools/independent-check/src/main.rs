@@ -7,9 +7,10 @@ mod common;
 mod hunt;
 mod locked;
 mod newtests;
+mod runner;
 mod rust_tests;
 
-use common::*;
+use common::{Config, Status};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -19,7 +20,7 @@ const USAGE: &str = "usage:
   independent-check ci      --config F --facts F
   independent-check tests   --config F --repo DIR --base SHA --head SHA --work DIR
   independent-check hunt    --config F --repo DIR --base SHA --head SHA --work DIR --hunts DIR --built DIR
-  independent-check combine REPORT...        (exit 0 pass, 1 fail, 3 not checked, 4 needs sign-off)
+  independent-check combine [REPORT...]      (exit 0 pass, 1 fail, 3 not checked, 4 needs sign-off)
   independent-check config  --config F       (validate)";
 
 /// The checks that a complete result must hold. A missing one is reported, never assumed.
@@ -92,11 +93,7 @@ fn combine(paths: &[String]) -> Result<i32, String> {
 fn go(args: &[String]) -> Result<i32, String> {
     let cmd = args.first().ok_or(USAGE)?;
     if cmd == "combine" {
-        return if args.len() > 1 {
-            combine(&args[1..])
-        } else {
-            Err(USAGE.into())
-        };
+        return combine(&args[1..]);
     }
     let mut o: BTreeMap<&str, &str> = BTreeMap::new();
     for pair in args[1..].chunks(2) {

@@ -3,7 +3,7 @@
 //! The base commit is the lock: git compares content hashes, so nothing in the change can
 //! alter what it is compared with.
 
-use crate::common::*;
+use crate::common::{any_glob, changes, git, show, Config, Report, Status};
 use crate::rust_tests as rt;
 use std::path::Path;
 
@@ -18,6 +18,11 @@ const SMELLS: &[(&str, &str)] = &[
     ("--skip", "a test is skipped"),
     ("#[ignore", "a test is skipped"),
     ("#[should_panic", "a panic now counts as success"),
+    ("#[mutants::skip", "code is kept out of the breakages"),
+    (
+        "#[cfg_attr(test, mutants::skip",
+        "code is kept out of the breakages",
+    ),
 ];
 
 /// Words that leave a proof open, by file extension.
@@ -141,7 +146,15 @@ fn compare_tests(r: &mut Report, path: &str, old: &str, new: &str, whole: bool) 
     if added > 0 {
         r.note(Status::SignOff, format!("{added} new test(s) in {path}"));
     }
-    if !(old.is_empty() || rt::support(old, whole) == rt::support(new, whole)) {
+    let helpers = rt::support(new, whole);
+    if old.is_empty() {
+        if n.is_empty() && !helpers.is_empty() {
+            r.note(
+                Status::SignOff,
+                format!("new test support file (helpers, constants, fixtures): {path}"),
+            );
+        }
+    } else if rt::support(old, whole) != helpers {
         r.note(
             Status::SignOff,
             format!("test support code (helpers, constants, imports) changed in {path}"),
