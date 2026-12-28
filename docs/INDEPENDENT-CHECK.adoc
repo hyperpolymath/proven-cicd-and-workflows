@@ -1,0 +1,116 @@
+// SPDX-License-Identifier: CC-BY-SA-4.0
+= Independent check of proof and test changes
+:toc:
+
+An agent can make a test suite look green without fixing anything: it can weaken a test, edit an expectation, or hide a
+failure. This check puts the same questions to every proof or test change, and takes its answers from tools.
+
+*Nothing here is automatic.* Step 1 is a report that a person starts by hand. It blocks no merge, writes no status and
+posts no comment. It becomes automatic only when a later step is built, reviewed and switched on.
+
+== What it checks
+
+[cols="1,3,3"]
+|===
+| Report | Question | How
+
+| `ci_ran`
+| Did CI run on exactly this commit, and has it worked lately on the default branch?
+| Reads each workflow run and counts the jobs that did something. A workflow that fails at startup has no jobs, and the
+  pull request page does not show it. No jobs, no run, a cancelled run or an old last success is `NOT CHECKED`.
+
+| `locked`
+| Which existing tests, expectations, harness, CI and proof files changed?
+| Compares content with the merge base. It reads the test functions inside Rust source files too, because an expectation
+  often lives in the file that it tests. It points at skips, fewer assertions and swallowed exit codes, and fails on a new
+  `Admitted`, axiom or similar.
+
+| `new_tests`
+| Do the new tests tell the old code from the new code?
+| Runs the project's tests on the old code, on the old code with the new tests, and on the new code. A new test that also
+  passes on the old code fails the check, unless its name or a comment on or in it says that it is a *control*.
+
+| `breakages`
+| Does a test notice when a part of the fix is broken on purpose?
+| Undoes each part of the change, one at a time, with the new tests in place. A part that no test misses fails the check.
+  When a part cannot compile without its neighbours, all the changed parts of its function are undone together.
+  Then `cargo-mutants` makes small changes inside each part. One that no test notices needs a person to look, because some
+  small changes alter nothing that matters (`standards`, ADVANCED-TESTING-POLICY: survivor triage). A breakage that does not
+  compile is not evidence. What does not run in time is `NOT CHECKED`.
+
+| `counterexamples`
+| Is there a program that breaks the claim?
+| Tries the programs of the project's hunt. Each has a twin that differs only in the word that makes the claim apply. The
+  twin must be accepted, so a syntax error does not count as a refusal.
+|===
+
+== The four results
+
+`PASS`, `FAIL`, `NOT CHECKED` and `NEEDS YOUR SIGN-OFF`. The combined result is the worst of the five reports, in the order
+fail, not checked, needs sign-off, pass. A report that is missing or malformed counts as `NOT CHECKED`.
+
+Every proof or test change needs the owner's sign-off, new tests included (owner's decision, 28 December 2026). A
+content hash shows that something changed. Only a person can say that the change is justified.
+
+== Running it
+
+Start the workflow `Independent check (report only)` by hand, or run the steps in a shell:
+
+----
+bash scripts/independent-check.sh facts  hyperpolymath/ephapax 457 out
+bash scripts/independent-check-clone.sh out clone
+bash scripts/independent-check.sh static clone out
+bash scripts/independent-check.sh run    clone out    # runs the code of the pull request
+bash scripts/independent-check-tool.sh bin          # the pinned cargo-mutants
+PATH=$PWD/bin:$PATH bash scripts/independent-check.sh breakages clone out   # runs it broken, many times: slow
+bash scripts/independent-check.sh report out
+----
+
+`run` and `breakages` execute the code under review. Use them only on a machine that holds nothing secret. In the workflow they have jobs of
+their own, with no secret and only read access to public contents.
+
+Those jobs run only on GitHub-hosted runners. If `ESTATE_RUNNER` is set, they are skipped and their reports are `NOT CHECKED`,
+because code from a fork must never run on owned hardware (`docs/OWNED-RUNNERS.adoc`).
+
+== Adding a project
+
+Add `profiles/independent-check/<owner>/<repo>.json`, and a hunt next to it if you have one. Both live here, so a pull
+request to the project cannot change the rules that it is judged by.
+
+[cols="1,3"]
+|===
+| Key | Meaning
+
+| `build`, `test` | Commands as lists of words. `test` must print results in the format of `cargo test`.
+| `tests` | Paths that are tests or expectations. Test functions inside other `.rs` files are found without this.
+| `harness` | Paths that run or configure the tests, CI included.
+| `proofs` | Paths of proofs.
+| `expected_workflows` | Workflow files that must have run.
+| `max_days_since_success` | How old the last success on the default branch may be.
+| `hunts` | Hunt files, each with the paths it `covers`. A code change that no hunt covers is `NOT CHECKED`.
+|===
+
+An empty list or an unknown key is refused, so a check cannot be switched off by a slip.
+
+== What it cannot catch
+
+* A claim that is wrong, or that nobody wrote down. The hunt tests one stated claim per project.
+* A counterexample outside the hunt. The hunt file is public, so an author can read it. Hidden cases come with step 2.
+* A pull request written to deceive the runner. The tests print their own results, so hostile code could forge them. This
+  check answers mistakes and shortcuts. It is not a sandbox.
+* A test that fails on the old code for the wrong reason.
+* A documentation test that comes from another file (`#[doc = include_str!(...)]`) or from a `#[doc]` attribute. One in a doc comment
+  is seen.
+* A change of layout alone, and a changed comment, are not parts of a fix. A project macro that turns its own layout into text can
+  hide one; `stringify!` is known.
+* A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.
+* A part whose removal does not compile even with the rest of its function: only the small changes made in it, if any, are
+  evidence. A part undone with its function shows that a test looks at the function, not at that part alone.
+* A file that was removed, a proof, and a lock file are not broken on purpose; the first two are reported as `NOT CHECKED`.
+  So is a change of a file's mode or type, and a link or a submodule.
+* Anything that a person approves without reading.
+
+== Not built yet
+
+Deliberate breakages of proofs, small changes in languages other than Rust, a clean proof rebuild with `coqchk` and `Print Assumptions`, sealed reasoning
+and verdicts, hidden cases, reviews by independent models, and blocking a merge.

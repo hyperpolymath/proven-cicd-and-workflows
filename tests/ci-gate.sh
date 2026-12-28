@@ -1990,7 +1990,7 @@ done
 tpl_code() { grep -vE '^[[:space:]]*#' "$1"; }
 # The exact `if:` of the caller's main job: the gate's own runs are excluded, `in_progress` is admitted
 # only for a re-run (run_attempt > 1), so a first attempt is filtered before any job starts.
-GATE_IF="    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1))) && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch))"
+GATE_IF="    if: github.event_name != 'pull_request' && (github.event_name != 'workflow_run' || (github.event.workflow_run.name != 'CI gate' && (github.event.action != 'in_progress' || github.event.workflow_run.run_attempt > 1))) && (github.event_name != 'workflow_dispatch' || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && (github.event_name != 'schedule' || (github.event.schedule == '43 */6 * * *') == (github.event.repository.private == true))"
 # A pull_request trigger is allowed ONLY together with a same-repo-only gate-pr job
 # and a main job that does not also run on pull_request. pr_start_ok <code-lines-fn> <file>
 pr_start_ok() {

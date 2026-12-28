@@ -1,0 +1,12 @@
+{
+  "name": "a let! value is never lost silently",
+  "command": ["target/debug/ephapax", "check", "{file}"],
+  "extension": "eph",
+  "program": "fn main(): I32 =\n  let! n = 5 in {body}\n",
+  "value": "n",
+  "twin": ["let!", "let"],
+  "must_refuse": ["0", "let m = {v} in 0", "let p = ({v}, 1) in 0", "let (a, b) = ({v}, 1) in b", "let (a, b) = (1, {v}) in a", "fst((1, {v}))", "snd(({v}, 1))"],
+  "must_accept": ["{v}", "{v} + 1", "let m = {v} in m", "let (a, b) = ({v}, 1) in a", "fst(({v}, 1))", "snd((1, {v}))"],
+  "projection_depth": 2,
+  "projection_forms": ["{tuple}{path}", "let p = {tuple} in p{path}"]
+}

@@ -3,6 +3,11 @@
 # Move a repository's copied Hypatia lanes from OTP 27.3.4.19 to 27.3.4.21
 # (CVE-2026-133560, metadatastician/standards#1900).
 #
+# Fixed releases (GHSA-75q3-ppwc-2ghp): 27.3.4.21, 28.5.0.10, 29.2 or later.
+# Estate target: 27.3.4.21 for Hypatia lanes. A repository that must stay on
+# OTP 28 should pin 28.5.0.11 (builds.hex.pm has it for Ubuntu 22.04 and
+# 24.04); Hypatia has not been tested on it. This script does not move 28.x.
+#
 #   otp-pin-apply.sh [--apply] <checkout>     without --apply: dry run
 #
 # Only exact line shapes from the two rsr-template workflows are rewritten.
