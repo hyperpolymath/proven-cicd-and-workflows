@@ -235,6 +235,11 @@ start; sed -i 's|^/// The part of|/// A piece of|' "$p/src/lib.rs"
 want 'CONTROL other words in a doc comment' locked pass
 base=$first
 
+start; first=$base; lib "$FULL"; new_test; g add -A; g commit -qm fix; base=$(g rev-parse HEAD)
+printf '\n#[allow(dead_code)]\n#[cfg(test)]\nmod more_tests {\n    #[test]\n    fn one_more() { assert_eq!(1 + 1, 2); }\n}\n' >> "$p/src/lib.rs"
+want 'CONTROL a new test module below another attribute' breakages pass 'no part of a fix to break'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

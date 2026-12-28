@@ -11,7 +11,7 @@
 //! RUNS the code of the change: use it only where there is no secret.
 
 use crate::common::{changes, git, text, Config, Report, Status};
-use crate::runner::{run_logged, run_tests, Run, Worktree};
+use crate::runner::{run_into, run_logged, run_tests, Run, Worktree};
 use crate::rust_tests as rt;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -302,26 +302,37 @@ fn with(mut cmd: Vec<String>, more: &[&str]) -> Vec<String> {
     cmd
 }
 
-fn list_mutants(dir: &Path, cmd: &[String], work: &Path) -> Result<Vec<Mutant>, String> {
-    let out = std::process::Command::new(&cmd[0])
-        .args(&cmd[1..])
-        .args(["--list", "--json"])
-        .current_dir(dir)
-        .output()
-        .map_err(|e| e.to_string())?;
-    let _ = fs::write(work.join("mutants-list.log"), &out.stderr);
-    if !out.status.success() {
-        return Err(String::from_utf8_lossy(&out.stderr)
+fn list_mutants(
+    dir: &Path,
+    cmd: &[String],
+    work: &Path,
+    limit: Duration,
+) -> Result<Vec<Mutant>, String> {
+    if limit.is_zero() {
+        return Err("there was no time left to ask for it".to_string());
+    }
+    let (list, log) = (
+        work.join("mutants-list.json"),
+        work.join("mutants-list.log"),
+    );
+    let file = |p: &Path| fs::File::create(p).map_err(|e| e.to_string());
+    let cmd = with(cmd.to_vec(), &["--list", "--json"]);
+    let status = run_into(dir, &cmd, file(&list)?, file(&log)?, Some(limit))?
+        .ok_or_else(|| "it did not end in time".to_string())?;
+    if !status.success() {
+        let said = fs::read(&log).map_err(|e| e.to_string())?;
+        return Err(String::from_utf8_lossy(&said)
             .lines()
             .last()
             .unwrap_or("")
             .to_string());
     }
+    let list = fs::read(&list).map_err(|e| e.to_string())?;
     // It prints words instead of an empty list when the diff holds nothing that it can change.
-    if out.stdout.iter().all(u8::is_ascii_whitespace) {
+    if list.iter().all(u8::is_ascii_whitespace) {
         return Ok(Vec::new());
     }
-    let v: Value = serde_json::from_slice(&out.stdout).map_err(|e| e.to_string())?;
+    let v: Value = serde_json::from_slice(&list).map_err(|e| e.to_string())?;
     v.as_array()
         .and_then(|a| a.iter().map(mutant).collect())
         .ok_or_else(|| "its list has an unknown form".to_string())
@@ -585,7 +596,7 @@ pub fn run(
     // The small changes are listed first, because the shards are balanced by them.
     let every: Vec<&Part> = all.iter().collect();
     let listed = match mutants_command(&c.test, &b.diff(&every, "all.diff")?) {
-        Some(m) => list_mutants(&w.dir, &m, work),
+        Some(m) => list_mutants(&w.dir, &m, work, b.left()),
         None => Err("the test command is not `cargo test`".to_string()),
     };
     let listed = listed.unwrap_or_else(|e| {
@@ -708,6 +719,23 @@ mod tests {
         assert_eq!(status(Noticed, &[]), Status::Pass);
         assert_eq!(status(Survived, &[Noticed]), Status::Fail);
         assert_eq!(status(Noticed, &[Noticed, Survived]), Status::SignOff);
+    }
+
+    #[test]
+    fn a_list_that_does_not_come_ends_with_the_time() {
+        let work = std::env::temp_dir().join(format!("ic-list-{}", std::process::id()));
+        fs::create_dir_all(&work).unwrap();
+        let ask = |script: &str, limit: u64| {
+            let cmd = ["sh", "-c", script].map(String::from);
+            list_mutants(Path::new("."), &cmd, &work, Duration::from_millis(limit))
+        };
+        let from = Instant::now();
+        assert_eq!(ask("sleep 60", 300).unwrap_err(), "it did not end in time");
+        assert!(from.elapsed() < Duration::from_secs(30));
+        assert!(ask("echo '[]'", 0).unwrap_err().contains("no time left"));
+        assert_eq!(ask("echo words >&2; exit 1", 9000).unwrap_err(), "words");
+        assert!(ask("echo '[]'; echo words >&2", 9000).unwrap().is_empty());
+        let _ = fs::remove_dir_all(&work);
     }
 
     #[test]

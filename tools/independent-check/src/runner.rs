@@ -100,12 +100,23 @@ pub fn run_logged(
 ) -> Result<Option<ExitStatus>, String> {
     let f = File::create(log).map_err(|e| e.to_string())?;
     let g = f.try_clone().map_err(|e| e.to_string())?;
+    run_into(dir, cmd, f, g, limit)
+}
+
+/// The same, with the output in `out` and the messages in `err`.
+pub fn run_into(
+    dir: &Path,
+    cmd: &[String],
+    out: File,
+    err: File,
+    limit: Option<Duration>,
+) -> Result<Option<ExitStatus>, String> {
     let child = Command::new(&cmd[0])
         .args(&cmd[1..])
         .current_dir(dir)
         .env("CARGO_TERM_COLOR", "never")
-        .stdout(f)
-        .stderr(g)
+        .stdout(out)
+        .stderr(err)
         .process_group(0)
         .spawn()
         .map_err(|e| format!("{} did not start: {e}", cmd[0]))?;

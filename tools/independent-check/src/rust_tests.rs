@@ -466,20 +466,27 @@ pub fn test_regions(text: &str) -> Vec<(usize, usize)> {
     regions(text, is_test_only_attr)
 }
 
-/// Byte ranges of the items whose attribute is `wanted`, outermost only.
+/// Byte ranges of the items that have an attribute that is `wanted`, outermost only, from the
+/// first attribute of the item.
 fn regions(text: &str, wanted: fn(&str) -> bool) -> Vec<(usize, usize)> {
     let m = mask(text);
-    let mut out = Vec::new();
-    let mut i = 0;
+    let (mut out, mut i) = (Vec::new(), 0);
     while i < m.len() {
-        match attribute(&m, i) {
-            Some((a, _)) if wanted(&a) => {
-                let end = item_end(&m, i);
-                out.push((i, end));
-                i = end;
+        let (start, mut found, mut j) = (i, false, i);
+        while let Some((a, end)) = attribute(&m, j) {
+            found |= wanted(&a);
+            j = end;
+            while j < m.len() && m[j].is_ascii_whitespace() {
+                j += 1;
             }
-            Some((_, end)) => i = end,
-            None => i += 1,
+        }
+        i = match (j == start, found) {
+            (true, _) => i + 1,
+            (_, true) => item_end(&m, j),
+            _ => j,
+        };
+        if found {
+            out.push((start, i));
         }
     }
     out
@@ -577,27 +584,7 @@ pub fn support(text: &str, whole: bool) -> String {
 /// Byte ranges of the test functions, attributes included. Doc comments above them stay out: they
 /// are words, not behaviour.
 fn test_fn_ranges(text: &str) -> Vec<(usize, usize)> {
-    let m = mask(text);
-    let (mut out, mut i) = (Vec::new(), 0);
-    while i < m.len() {
-        let (start, mut test, mut j) = (i, false, i);
-        while let Some((a, end)) = attribute(&m, j) {
-            test |= is_test_attr(&a);
-            j = end;
-            while j < m.len() && m[j].is_ascii_whitespace() {
-                j += 1;
-            }
-        }
-        i = match (j == start, test) {
-            (true, _) => i + 1,
-            (_, true) => item_end(&m, j),
-            _ => j,
-        };
-        if test {
-            out.push((start, i));
-        }
-    }
-    out
+    regions(text, is_test_attr)
 }
 
 /// Byte ranges of all test code: `#[cfg(test)]` items, and test functions wherever they are.
@@ -711,6 +698,14 @@ mod tests {
         let r = test_code(s);
         assert_eq!(r.len(), 1);
         assert_eq!(&s[r[0].0..r[0].1], "#[test]\nfn t() {}");
+    }
+
+    #[test]
+    fn a_test_module_starts_at_its_first_attribute() {
+        let s = "fn f() {}\n#[allow(dead_code)]\n#[cfg(test)]\n#[rustfmt::skip]\nmod t {}\n#[inline]\nfn g() {}\n";
+        let r = test_code(s);
+        assert_eq!(r.len(), 1);
+        assert!(s[r[0].0..].starts_with("#[allow") && s[..r[0].1].ends_with("mod t {}"));
     }
 
     #[test]
