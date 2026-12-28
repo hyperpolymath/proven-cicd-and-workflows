@@ -107,7 +107,7 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
 * A part whose removal does not compile even with the rest of its function: only the small changes made in it, if any, are
   evidence. A part undone with its function shows that a test looks at the function, not at that part alone.
 * A file that was removed, a proof, and a lock file are not broken on purpose; the first two are reported as `NOT CHECKED`.
-  So is a change of a file's mode or type.
+  So is a change of a file's mode or type, and a link or a submodule.
 * Anything that a person approves without reading.
 
 == Not built yet

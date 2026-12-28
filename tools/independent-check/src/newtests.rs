@@ -23,7 +23,16 @@ fn overlay(
     let (mut out, mut code_changed) = (Vec::new(), false);
     for ch in changes(repo, base, head)? {
         let p = ch.path.as_str();
-        if any_glob(&c.tests, p) {
+        let test = any_glob(&c.tests, p);
+        if !ch.plain && (test || p.ends_with(".rs")) {
+            code_changed |= !test;
+            r.note(
+                Status::NotChecked,
+                format!("{p} is not a plain file (a link or a submodule), so it was not put on the old code"),
+            );
+            continue;
+        }
+        if test {
             out.push((
                 ch.path.clone(),
                 if ch.kind == 'D' {

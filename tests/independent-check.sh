@@ -240,6 +240,16 @@ printf '\n#[allow(dead_code)]\n#[cfg(test)]\nmod more_tests {\n    #[test]\n    
 want 'CONTROL a new test module below another attribute' breakages pass 'no part of a fix to break'
 base=$first
 
+start; first=$base; printf 'one\ntwo\n' > "$p/data.txt"; printf '#[test]\nfn data() { assert_eq!(include_str!("../data.txt"), "one\\ntwo\\n"); }\n' > "$p/tests/data.rs"
+printf '/// ```\n/// assert_eq!(r"a\n///  b".len(), 4);\n/// ```\npub fn doc() {}\n' >> "$p/src/lib.rs"; g add -A; g commit -qm data; base=$(g rev-parse HEAD)
+ln -s data.txt "$p/alias.txt"
+want 'a new link that no test follows' breakages not_checked 'alias.txt is not a plain file'
+start; ln -s ../data.txt "$p/tests/link.txt"
+want 'a new test file that is a link' tests not_checked 'tests/link.txt is not a plain file'
+start; sed -i 's|^///  b"|///   b"|' "$p/src/lib.rs"
+want 'one more blank in the text of a test in a doc comment' locked needs_sign_off 'test in a doc comment changed'
+base=$first
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }

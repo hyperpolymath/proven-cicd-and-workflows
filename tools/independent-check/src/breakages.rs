@@ -190,10 +190,10 @@ fn parts(
             );
             continue;
         }
-        if ch.kind == 'T' {
+        if !ch.plain {
             r.note(
                 Status::NotChecked,
-                format!("{p} became another type of file, and that was not undone"),
+                format!("{p} is not a plain file (a link or a submodule), so it was not broken"),
             );
             continue;
         }

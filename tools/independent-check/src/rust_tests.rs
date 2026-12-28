@@ -166,7 +166,8 @@ fn runs_as_rust(labels: &str) -> bool {
 }
 
 /// The code in doc comments, which `cargo test` runs: fenced blocks with their labels (`ignore`,
-/// `should_panic`), and lines indented by four spaces that do not go on with a sentence.
+/// `should_panic`), and lines indented by four spaces that do not go on with a sentence. The
+/// blanks stay, because they count in a literal over more than one line.
 pub fn doc_tests(text: &str) -> String {
     let mut out = String::new();
     // In a fenced block: is it a test? And could an indented line start code here?
@@ -202,7 +203,8 @@ pub fn doc_tests(text: &str) -> String {
             };
             fresh = fence.is_none() && (words.is_empty() || words == "*" || mark.is_some() || keep);
             if keep {
-                out.push_str(words);
+                // As it stands: a blank can be inside a literal.
+                out.push_str(l);
                 out.push('\n');
             }
         }
@@ -742,27 +744,30 @@ mod tests {
     #[test]
     fn code_in_doc_comments_is_a_test_and_the_words_are_not() {
         let s = "/// Words.\n/// ```\n/// assert!(x);\n/// ```\n/// More.\nfn f() {} // ```\n";
-        assert_eq!(doc_tests(s), "```\nassert!(x);\n```\n");
+        assert_eq!(doc_tests(s), " ```\n assert!(x);\n ```\n");
         assert_eq!(doc_tests(&s.replace("Words", "Other")), doc_tests(s));
         assert_ne!(doc_tests(&s.replacen("```", "```ignore", 1)), doc_tests(s));
         assert_eq!(
             doc_tests("/** a\n * ```\n * g();\n * ```\n */"),
-            "```\ng();\n```\n"
+            " * ```\n * g();\n * ```\n"
         );
-        assert_eq!(doc_tests("///     h();\n//// ```\n"), "h();\n");
+        assert_eq!(doc_tests("///     h();\n//// ```\n"), "     h();\n");
         // Not tests: another language, and the second line of a sentence.
         assert_eq!(doc_tests("/// ```text\n/// x\n/// ```\n"), "");
         assert_eq!(doc_tests("/// - a word\n///     and more\n"), "");
-        assert_eq!(doc_tests("/// Words.\n///\n///     i();\n"), "i();\n");
+        assert_eq!(doc_tests("/// Words.\n///\n///     i();\n"), "     i();\n");
         assert_eq!(
             doc_tests("/// ```rust,ignore\n/// x\n/// ```\n"),
-            "```rust,ignore\nx\n```\n"
+            " ```rust,ignore\n x\n ```\n"
         );
         // A block that was never closed ends with its comment.
         assert_eq!(
             doc_tests("/// ```text\nfn f() {}\n/// ```\n/// j();\n"),
-            "```\nj();\n"
+            " ```\n j();\n"
         );
+        // A blank can be inside a literal over two lines.
+        let s = "/// ```\n/// f(r\"a\n/// b\");\n/// ```\n";
+        assert_ne!(doc_tests(&s.replace("/// b", "///  b")), doc_tests(s));
     }
 
     #[test]

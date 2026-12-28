@@ -134,20 +134,27 @@ pub fn show(repo: &Path, rev: &str, path: &str) -> Result<String, String> {
 pub struct Change {
     pub kind: char,
     pub path: String,
+    /// A file with content of its own on each side where it exists: not a link or a submodule.
+    /// Reading or writing a link in a checkout would reach the file that it names.
+    pub plain: bool,
 }
 
 pub fn changes(repo: &Path, base: &str, head: &str) -> Result<Vec<Change>, String> {
-    let raw = git(
-        repo,
-        &["diff", "--no-renames", "--name-status", "-z", base, head],
-    )?;
+    let raw = git(repo, &["diff", "--no-renames", "--raw", "-z", base, head])?;
     let text = String::from_utf8(raw).map_err(|_| "a changed path is not UTF-8".to_string())?;
     let mut parts = text.split('\0').filter(|s| !s.is_empty());
     let mut out = Vec::new();
-    while let (Some(k), Some(p)) = (parts.next(), parts.next()) {
+    // `:OLD-MODE NEW-MODE OLD-ID NEW-ID KIND`, then the path. A mode of zeros: no such file.
+    while let (Some(about), Some(p)) = (parts.next(), parts.next()) {
+        let about: Vec<&str> = about.trim_start_matches(':').split(' ').collect();
+        let [old, new, _, _, kind] = about[..] else {
+            return Err(format!("git describes {p} in an unknown form"));
+        };
+        let plain = |mode: &str| mode.starts_with("100") || mode == "000000";
         out.push(Change {
-            kind: k.chars().next().unwrap_or('?'),
+            kind: kind.chars().next().unwrap_or('?'),
             path: p.to_string(),
+            plain: plain(old) && plain(new),
         });
     }
     Ok(out)
