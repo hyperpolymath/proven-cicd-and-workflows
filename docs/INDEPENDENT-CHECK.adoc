@@ -33,6 +33,7 @@ posts no comment. It becomes automatic only when a later step is built, reviewed
 | `breakages`
 | Does a test notice when a part of the fix is broken on purpose?
 | Undoes each part of the change, one at a time, with the new tests in place. A part that no test misses fails the check.
+  When a part cannot compile without its neighbours, all the changed parts of its function are undone together.
   Then `cargo-mutants` makes small changes inside each part. One that no test notices needs a person to look, because some
   small changes alter nothing that matters (`standards`, ADVANCED-TESTING-POLICY: survivor triage). A breakage that does not
   compile is not evidence. What does not run in time is `NOT CHECKED`.
@@ -99,8 +100,9 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
   check answers mistakes and shortcuts. It is not a sandbox.
 * A test that fails on the old code for the wrong reason.
 * A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.
-* A part whose removal does not compile, beyond the small changes made in it. A file that was removed, a proof, and a lock file
-  are not broken; the first two are reported as `NOT CHECKED`.
+* A part whose removal does not compile even with the rest of its function: only the small changes made in it, if any, are
+  evidence. A part undone with its function shows that a test looks at the function, not at that part alone.
+* A file that was removed, a proof, and a lock file are not broken on purpose; the first two are reported as `NOT CHECKED`.
 * Anything that a person approves without reading.
 
 == Not built yet

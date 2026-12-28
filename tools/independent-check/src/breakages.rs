@@ -145,6 +145,29 @@ fn parts_of(path: &str, old: &str, new: &str, diff: &str) -> Vec<Part> {
     out
 }
 
+/// All the changed parts of the function that holds `p`, when there is more than one, and where the
+/// function starts.
+fn same_function<'a>(p: &Part, all: &'a [Part], new: &str) -> Option<(usize, Vec<&'a Part>)> {
+    if !p.path.ends_with(".rs") {
+        return None;
+    }
+    // The byte where line `n` starts.
+    let byte = |n: usize| {
+        new.split_inclusive('\n')
+            .take(n)
+            .map(str::len)
+            .sum::<usize>()
+    };
+    let first = byte(p.at);
+    let indent = new[first..].len() - new[first..].trim_start().len();
+    let (from, to) = rt::function_at(new, first + indent)?;
+    let group: Vec<&Part> = all
+        .iter()
+        .filter(|q| q.path == p.path && byte(q.at) >= from && byte(q.at + q.len) <= to)
+        .collect();
+    (group.len() > 1 && group.contains(&p)).then_some((from, group))
+}
+
 /// Every part of the change, and what cannot be broken by this check.
 fn parts(
     repo: &Path,
@@ -252,7 +275,7 @@ fn mutants_command(test: &[String], diff: &Path) -> Option<Vec<String>> {
 }
 
 fn with(mut cmd: Vec<String>, more: &[&str]) -> Vec<String> {
-    cmd.extend(more.iter().map(|s| s.to_string()));
+    cmd.extend(more.iter().map(ToString::to_string));
     cmd
 }
 
@@ -433,19 +456,19 @@ impl Bench<'_> {
 
     fn try_undone(
         &self,
-        p: &Part,
-        n: usize,
+        parts: &[&Part],
+        log: &str,
         cmd: &[String],
         limit: Duration,
     ) -> Result<Broken, String> {
         if self.left().is_zero() {
             return Ok(Broken::NotRun);
         }
-        self.undo(&[p])?;
+        self.undo(parts)?;
         let run = run_tests(
             self.dir,
             cmd,
-            &self.work.join(format!("undone.{n}.log")),
+            &self.work.join(format!("undone.{log}.log")),
             Some(limit.min(self.left())),
         );
         self.restore()?;
@@ -574,10 +597,28 @@ pub fn run(
     let limit = (from.elapsed() * 5).max(Duration::from_secs(60));
 
     let mut undone = Vec::new();
+    // Per function: what happened when all its changed parts were undone together.
+    let mut whole: BTreeMap<(&str, usize), Broken> = BTreeMap::new();
     for (n, p) in mine.iter().enumerate() {
         let new =
             fs::read_to_string(w.dir.join(&p.path)).map_err(|e| format!("{}: {e}", p.path))?;
-        undone.push((p.name(&new), b.try_undone(p, n, &cmd, limit)?));
+        let mut name = p.name(&new);
+        let mut did = b.try_undone(&[p], &n.to_string(), &cmd, limit)?;
+        // A variable set in one part and used in another cannot be undone alone.
+        if did == Broken::Unbuilt {
+            if let Some((from, group)) = same_function(p, &all, &new) {
+                did = match whole.get(&(p.path.as_str(), from)) {
+                    Some(d) => *d,
+                    None => b.try_undone(&group, &format!("{n}.function"), &cmd, limit)?,
+                };
+                whole.insert((p.path.as_str(), from), did);
+                name = format!(
+                    "{name}, undone with the {} changed parts of its function",
+                    group.len()
+                );
+            }
+        }
+        undone.push((name, did));
     }
     let expected: Vec<Mutant> = listed
         .into_iter()
@@ -667,6 +708,21 @@ mod tests {
             p.iter().map(|p| (p.at, p.len)).collect::<Vec<_>>(),
             [(5, 1), (10, 1)]
         );
+    }
+
+    #[test]
+    fn the_parts_of_one_function_belong_together() {
+        let new = "fn f() {\n    let k = 1;\n    a();\n    b(k);\n}\nfn g() {\n    c();\n}\n";
+        let part = |at| Part {
+            path: "f.rs".into(),
+            at,
+            len: 1,
+            old: String::new(),
+        };
+        let all = [part(1), part(3), part(6)];
+        let (_, group) = same_function(&all[0], &all, new).unwrap();
+        assert_eq!(group, [&all[0], &all[1]]);
+        assert!(same_function(&all[2], &all, new).is_none());
     }
 
     #[test]

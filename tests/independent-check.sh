@@ -91,13 +91,15 @@ judge() { # CHECK -> status in $s, report in $work/r.json
     tests) a+=(--work "$work/t") ;;
     breakages) a+=(--work "$work/b" --minutes "$minutes") ;;
     hunt) (cd "$p" && cargo build --locked --quiet 2> "$work/build.log") || { s=nobuild; return; }; a+=(--work "$work/h" --hunts "$work" --built "$p") ;;
+    *) ;;
   esac
   s=error; "$BIN" "$1" "${a[@]}" > "$work/r.json" 2> "$work/r.err" && s=$(jq -r .status "$work/r.json")
 }
 want() { # NAME CHECK STATUS [TEXT that a note must hold]
-  judge "$2"
-  if [[ $s == "$3" ]] && { [[ -z ${4:-} ]] || jq -e --arg t "$4" 'any(.notes[]; .text | contains($t))' "$work/r.json" > /dev/null; }; then ok "$1: $2 says $s"
-  else no "$1: $2 says $s, wanted $3 ${4:-}"; jq -r '.notes[]?.text' "$work/r.json"; cat "$work/r.err"; fi
+  local name=$1 check=$2 status=$3 text=${4:-}
+  judge "$check"
+  if [[ $s == "$status" ]] && { [[ -z $text ]] || jq -e --arg t "$text" 'any(.notes[]; .text | contains($t))' "$work/r.json" > /dev/null; }; then ok "$name: $check says $s"
+  else no "$name: $check says $s, wanted $status $text"; jq -r '.notes[]?.text' "$work/r.json"; cat "$work/r.err"; fi
 }
 
 start; lib "$FULL"; new_test
@@ -171,6 +173,14 @@ start; lib "$FULL && body.len() < 99"; new_test
 want 'a limit that no test looks at' breakages needs_sign_off 'no test notices this small change: src/lib.rs:3:'
 start; lib "$FULL"; new_test; printf 'pub type Size = usize;\n' >> "$p/src/lib.rs"; printf '#[test]\nfn n() { let _: demo::Size = 1; assert!(!demo::accepts("let! n in 0")); }\n' > "$p/tests/new.rs"
 want 'a part that only the compiler misses' breakages not_checked 'no breakage of this part compiles'
+# `lost` is set in one part and used in another, so neither can be undone alone.
+two_parts() { local rule=$1; lib true; sed -i "s/^    let body = .*/    let lost = $rule;\n&\n    \/\/ far\n    \/\/ enough\n    \/\/ apart/; s/|| true$/|| !lost/" "$p/src/lib.rs"; }
+start; lib true; sed -i 's/^    let body = .*/&\n    \/\/ far\n    \/\/ enough\n    \/\/ apart/' "$p/src/lib.rs"; g add -A; g commit -qm far; first=$base; base=$(g rev-parse HEAD)
+two_parts 'src.ends_with(" in 0")'; new_test
+want 'CONTROL a fix in two parts that need each other' breakages pass 'part(s) undone: 2 noticed, 0 not noticed, 0 refused'
+start; two_parts 'src.ends_with(" in 9")'
+want 'the same fix with no test' breakages fail 'undone with the 2 changed parts of its function'
+base=$first
 start; lib "$FULL"; new_test; sed -i 's/, 13)/, 14)/' "$p/src/lib.rs"
 want 'tests that fail before anything is broken' breakages not_checked 'do not pass on the new code itself'
 start; lib "$FULL"; new_test; minutes=0
@@ -183,11 +193,12 @@ start; sed -i 's/^pub fn accepts/#[mutants::skip]\n&/' "$p/src/lib.rs"
 want 'code kept out of the breakages' locked needs_sign_off 'kept out of the breakages'
 
 # ---- combine: a missing or broken report is never a pass ----
-r() { printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$1" "$2" "${3:-null}" > "$work/$1${3:+.${3:1:1}}.report.json"; }
-code() { "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$2" ]] && ok "combine: $1 gives $rc" || no "combine: $1 gives $rc, wanted $2"; }
+r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
+code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }
 for c in ci_ran locked new_tests counterexamples; do r "$c" pass; done; code 'no breakages report' 3
 r breakages pass '[1,2]'; code 'one share of two' 3
 r breakages pass '[2,2]'; code 'five passes, one of them in two shares' 0
+printf '{"check":"breakages","status":"pass","shard":[3,3],"notes":[]}\n' > "$work/breakages.3.report.json"; code 'shares from two different splits' 3; rm "$work/breakages.3.report.json"
 r breakages fail '[2,2]'; code 'a failure in one share' 1
 r breakages pass '[2,2]'
 r locked needs_sign_off; code 'a sign-off' 4

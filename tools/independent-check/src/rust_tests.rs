@@ -141,6 +141,23 @@ fn squeeze(text: &str, comments: bool) -> String {
     out
 }
 
+/// The function whose body or signature holds byte `at`, the innermost one, as a byte range.
+pub fn function_at(text: &str, at: usize) -> Option<(usize, usize)> {
+    let m = mask(text);
+    let mut found = None;
+    for (i, _) in text.match_indices("fn ").filter(|x| x.0 <= at) {
+        // Not in a comment or a string, and not the end of another word.
+        if !m[i..].starts_with(b"fn ") || (i > 0 && is_ident(m[i - 1])) {
+            continue;
+        }
+        let end = item_end(&m, i);
+        if at < end {
+            found = Some((i, end));
+        }
+    }
+    found
+}
+
 /// What the compiler sees: no comments, and no whitespace outside literals.
 pub fn essence(text: &str) -> String {
     let mut out = String::new();
@@ -495,6 +512,15 @@ mod tests {
         assert_ne!(help("\"a b\""), help("\"a  b\""));
         assert_eq!(help("1"), help("/* why */ 1"));
         assert_eq!(essence("a (\"x y\") // z"), "a(\"x y\")");
+    }
+
+    #[test]
+    fn the_innermost_function_is_found() {
+        let s = "fn a() { fn b() { 1; } 2; } // fn c() {\nstruct S;";
+        let at = |w: &str| function_at(s, s.find(w).unwrap()).map(|r| &s[r.0..r.1]);
+        assert_eq!(at("1"), Some("fn b() { 1; }"));
+        assert!(at("2").unwrap().starts_with("fn a()"));
+        assert_eq!(at("struct"), None);
     }
 
     #[test]
