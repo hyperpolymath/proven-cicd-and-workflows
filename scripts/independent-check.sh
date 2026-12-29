@@ -33,6 +33,11 @@ load() { # OUT -> repo, head, base, config
   config=$ROOT/profiles/independent-check/$repo.json
   [[ -f $config ]] || die "no config for $repo"
 }
+targets() { # the Rust targets that the tests build for; without one they would fail and blame the change
+  local list
+  mapfile -t list < <(jq -r '.rust_targets // [] | .[]' "$config")
+  ((${#list[@]} == 0)) || rustup target add "${list[@]}" >&2 || die "cannot install ${list[*]}"
+}
 check() { # NAME ARGS... -> OUT/NAME.report.json, only when the check ran to its end
   local name=$1; shift
   if "$BIN" "$@" > "$out/$name.tmp"; then mv "$out/$name.tmp" "$out/$name.report.json"; else rm -f "$out/$name.tmp"; echo "independent-check: $name gave no result" >&2; return 1; fi
@@ -91,7 +96,7 @@ static() {
 }
 
 run() {
-  clone=$1 out=$2; load "$out"; bin
+  clone=$1 out=$2; load "$out"; bin; "$BIN" config --config "$config" > /dev/null || die 'the config is malformed'; targets
   local rc=0 work cmd
   work=$(mktemp -d "${CHECK_WORK:-${TMPDIR:-/tmp}}/independent-check.XXXXXX")
   # shellcheck disable=SC2064 # expand now: the names are local
@@ -110,7 +115,7 @@ run() {
 }
 
 breakages() {
-  clone=$1 out=$2; load "$out"; bin
+  clone=$1 out=$2; load "$out"; bin; "$BIN" config --config "$config" > /dev/null || die 'the config is malformed'; targets
   local rc=0 work share=${3:-1/1}
   [[ $share =~ ^[1-9][0-9]*/[1-9][0-9]*$ ]] || die "a share is K/N, not $share"
   work=$(mktemp -d "${CHECK_WORK:-${TMPDIR:-/tmp}}/independent-check.XXXXXX")

@@ -295,11 +295,18 @@ fn mutants_command(test: &[String], diff: &Path) -> Option<Vec<String>> {
     .map(String::from)
     .to_vec();
     a.push(diff.to_string_lossy().into_owned());
+    // From `--` on, the words are for the test programs, not for `cargo`.
+    let to_cargo = test.iter().position(|x| x == "--").unwrap_or(test.len());
     a.extend(
-        test[2..]
+        test[2..to_cargo]
             .iter()
             .filter(|x| *x != "--workspace" && *x != "--no-fail-fast")
             .map(|x| format!("--cargo-arg={x}")),
+    );
+    a.extend(
+        test[to_cargo..]
+            .iter()
+            .map(|x| format!("--cargo-test-arg={x}")),
     );
     Some(a)
 }
@@ -749,6 +756,23 @@ mod tests {
         assert_eq!(status(Noticed, &[]), Status::Pass);
         assert_eq!(status(Survived, &[Noticed]), Status::Fail);
         assert_eq!(status(Noticed, &[Noticed, Survived]), Status::SignOff);
+    }
+
+    #[test]
+    fn the_words_for_the_test_programs_stay_apart() {
+        let test = "cargo test --locked --workspace -- --include-ignored --workspace";
+        let test: Vec<String> = test.split(' ').map(String::from).collect();
+        let cmd = mutants_command(&test, Path::new("d")).unwrap();
+        let at = cmd.iter().position(|x| x == "d").unwrap();
+        assert_eq!(
+            cmd[at + 1..],
+            [
+                "--cargo-arg=--locked",
+                "--cargo-test-arg=--",
+                "--cargo-test-arg=--include-ignored",
+                "--cargo-test-arg=--workspace",
+            ]
+        );
     }
 
     #[test]

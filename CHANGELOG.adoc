@@ -9,6 +9,7 @@
   run on this commit, which existing tests changed, do the new tests fail on the old code, and is there a counterexample.
 * It blocks nothing and runs on no schedule. The first project is `hyperpolymath/ephapax`. See
   `docs/INDEPENDENT-CHECK.adoc`.
+* For `ephapax` it also runs the tests that are ignored by default, so its WebAssembly tests count.
 * It breaks each part of the fix on purpose, one at a time, and fails when no test notices. Small changes come from a pinned
   `cargo-mutants`.
 * An outside review found six ways past the first version. Later reviews found

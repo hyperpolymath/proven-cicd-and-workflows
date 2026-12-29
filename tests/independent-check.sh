@@ -264,6 +264,24 @@ sed -i "s/^    !src.contains.*/    !src.contains(\"let!\") || $FULL/" "$p/src/li
 want 'CONTROL a control in a file with another name than its module' tests pass '1 are labelled controls'
 base=$first
 
+# ---- tests that are ignored by default ----
+start; first=$base; cp "$work/config.json" "$work/plain.json"; jq '.test += ["--", "--include-ignored", "--exact", "--skip", "a_tool"]' "$work/plain.json" > "$work/all.json"
+printf '#[test]\nfn part_is_there() { assert_eq!(demo::part("n"), "n"); }\n#[test]\n#[ignore = "a tool"]\nfn a_tool() { panic!("not a test") }\n' > "$p/tests/tool.rs"; printf 'pub fn more(n: usize) -> usize { n }\n' >> "$p/src/lib.rs"; g add -A; g commit -qm tool; base=$(g rev-parse HEAD)
+ignored() { start; sed -i 's|-> usize { n }|-> usize { n + 1 }|' "$p/src/lib.rs"; printf '#[test]\n#[ignore = "slow"]\nfn more_is_more() { assert_eq!(demo::more(1), 2); }\n' > "$p/tests/slow.rs"; }
+ignored; want 'CONTROL a part that only an ignored test looks at' breakages fail 'no test notices'
+cp "$work/all.json" "$work/config.json"
+ignored; want 'the same when the config runs ignored tests' breakages pass '1 part(s) undone: 1 noticed, 0 not noticed, 0 refused by the compiler; 4 small change(s): 4 noticed'
+cp "$work/plain.json" "$work/config.json"; base=$first
+
+# ---- the Rust targets that a project needs ----
+mkdir "$work/stub" "$work/facts"; jq -n --arg h "$base" '{repo: "hyperpolymath/ephapax", pr: 1, head: $h, base: $h}' > "$work/facts/change.json"
+printf '#!/bin/sh\necho "$*" > "%s/asked"\nexit 1\n' "$work" > "$work/stub/rustup"; chmod +x "$work/stub/rustup"
+for step in run breakages; do
+  rm -f "$work/asked"; PATH=$work/stub:$PATH bash "$ROOT/scripts/independent-check.sh" "$step" "$p" "$work/facts" > /dev/null 2>&1; rc=$?
+  [[ $rc == 2 && $(cat "$work/asked") == 'target add wasm32-unknown-unknown' && -z $(find "$work/facts" -name '*.report.json') ]] \
+    && ok "targets: $step stops without its target" || no "targets: $step gives $rc without its target"
+done
+
 # ---- combine: a missing or broken report is never a pass ----
 r() { local name=$1 status=$2 share=${3:-null}; printf '{"check":"%s","status":"%s","shard":%s,"notes":[]}\n' "$name" "$status" "$share" > "$work/$name${3:+.${share:1:1}}.report.json"; }
 code() { local name=$1 wanted=$2; "$BIN" combine "$work"/*.report.json > "$work/c.md"; rc=$?; [[ $rc == "$wanted" ]] && ok "combine: $name gives $rc" || no "combine: $name gives $rc, wanted $wanted"; }
