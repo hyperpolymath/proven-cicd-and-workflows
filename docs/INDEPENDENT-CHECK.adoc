@@ -82,6 +82,7 @@ request to the project cannot change the rules that it is judged by.
 | Key | Meaning
 
 | `build`, `test` | Commands as lists of words. `test` must print results in the format of `cargo test`.
+| `rust_targets` | Optional: Rust targets to install before the tests run, for tests that build for another target.
 | `tests` | Paths that are tests or expectations. Test functions inside other `.rs` files are found without this.
 | `harness` | Paths that run or configure the tests, CI included.
 | `proofs` | Paths of proofs.
@@ -89,6 +90,9 @@ request to the project cannot change the rules that it is judged by.
 | `max_days_since_success` | How old the last success on the default branch may be.
 | `hunts` | Hunt files, each with the paths it `covers`. A code change that no hunt covers is `NOT CHECKED`.
 |===
+
+A test marked `#[ignore]` does not run unless `test` asks for it. `-- --include-ignored` runs all of them; `--exact --skip NAME`
+leaves out one that is a tool and not a test. `ephapax` does both, because its WebAssembly tests are ignored by default.
 
 An empty list or an unknown key is refused, so a check cannot be switched off by a slip.
 
@@ -106,6 +110,8 @@ An empty list or an unknown key is refused, so a check cannot be switched off by
 * A flaky test: each suite runs once. One that fails by chance during a breakage counts as noticing it.
 * A part whose removal does not compile even with the rest of its function: only the small changes made in it, if any, are
   evidence. A part undone with its function shows that a test looks at the function, not at that part alone.
+* A test that builds code itself, as the WebAssembly tests of `ephapax` do, also fails when that build fails. A breakage that only
+  another target refuses then counts as noticed, and not as refused by the compiler.
 * A file that was removed, a proof, and a lock file are not broken on purpose; the first two are reported as `NOT CHECKED`.
   So is a change of a file's mode or type, and a link or a submodule.
 * Anything that a person approves without reading.

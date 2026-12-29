@@ -214,10 +214,11 @@ impl Config {
         Config::parse(&text)
     }
     pub fn parse(text: &str) -> Result<Config, String> {
-        const KEYS: [&str; 10] = [
+        const KEYS: [&str; 11] = [
             "schema_version",
             "repository",
             "build",
+            "rust_targets",
             "test",
             "tests",
             "harness",
@@ -233,6 +234,18 @@ impl Config {
         }
         if v["schema_version"] != 1 {
             return Err("config: schema_version must be 1".into());
+        }
+        // `scripts/independent-check.sh` installs them. It is optional, but not empty.
+        if o.contains_key("rust_targets") {
+            let named = |t: &String| {
+                t.starts_with(|c: char| c.is_ascii_alphanumeric())
+                    && t.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+            };
+            let targets = strings(&v, "rust_targets")?;
+            if targets.is_empty() || !targets.iter().all(named) {
+                return Err("config: `rust_targets` must be a list of target names".into());
+            }
         }
         let mut hunts = Vec::new();
         for h in v["hunts"]
@@ -303,5 +316,19 @@ mod tests {
         assert!(Config::parse(good).is_ok());
         assert!(Config::parse(&good.replace(r#""tests":["t"]"#, r#""tests":[]"#)).is_err());
         assert!(Config::parse(&good.replace(r#""proofs""#, r#""prooves""#)).is_err());
+        let targets = |t: &str| {
+            Config::parse(&good.replace(r#""tests""#, &format!(r#""rust_targets":{t},"tests""#)))
+        };
+        assert!(targets(r#"["wasm32-unknown-unknown"]"#).is_ok());
+        for wrong in [
+            "[]",
+            r#""wasm32""#,
+            r#"["--help"]"#,
+            r#"["a b"]"#,
+            r#"["a\nb"]"#,
+            r#"[""]"#,
+        ] {
+            assert!(targets(wrong).is_err(), "{wrong}");
+        }
     }
 }
