@@ -223,7 +223,7 @@ jobs:
           set -euo pipefail
           sudo apt-get update -q
           sudo apt-get install -y -q --no-install-recommends zstd
-          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o "$RUNNER_TEMP/$LEAN_ARCHIVE" \
+          curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 15 --speed-limit 102400 --speed-time 30 --max-time 240 --retry 2 -o "$RUNNER_TEMP/$LEAN_ARCHIVE" \
             "https://github.com/leanprover/lean4/releases/download/v4.15.0/$LEAN_ARCHIVE"
           echo "$LEAN_ARCHIVE_SHA256  $RUNNER_TEMP/$LEAN_ARCHIVE" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/lean"

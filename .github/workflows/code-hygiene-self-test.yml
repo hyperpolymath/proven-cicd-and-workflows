@@ -283,7 +283,7 @@
           # job failed (the ci-gate self-test is red on main), so its own evidence is
           # never hidden. The job still fails whenever any step fails.
           name: "A3 check table",
-          run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\nbash tests/estate-runner-routing.sh\n",
+          run: "v=$(awk -F'\\t' '$1 == \"bun\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 1.4.2\nf=bun-linux-x64.zip\ncurl -sSfL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 --retry 2 -o \"$RUNNER_TEMP/$f\" \"https://github.com/oven-sh/bun/releases/download/bun-v$v/$f\"\necho \"36368faef7527875d5ffa52e53cd48021741f2a83eb6208a8dd64068d422a913  $RUNNER_TEMP/$f\" | sha256sum -c -\nunzip -q -o \"$RUNNER_TEMP/$f\" -d \"$RUNNER_TEMP\"\nexport PATH=\"$RUNNER_TEMP/bun-linux-x64:$PATH\"\nbun --version\nbash tests/estate-gate-table.sh\nbash tests/estate-runner-routing.sh\n",
         },
       ],
     },
@@ -307,7 +307,7 @@
           # actionlint runs shellcheck when it is on PATH. The runner image ships one
           # at a floating version; the pinned release replaces it, checked by sha256.
           name: "Install pinned shellcheck",
-          run: "v=$(awk -F'\\t' '$1 == \"shellcheck\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 0.10.0\nf=shellcheck-v$v.linux.x86_64.tar.xz\ncurl -sSfL -o \"$RUNNER_TEMP/$f\" \"https://github.com/koalaman/shellcheck/releases/download/v$v/$f\"\necho \"6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87  $RUNNER_TEMP/$f\" | sha256sum -c -\nmkdir -p \"$RUNNER_TEMP/bin\"\ntar -xJf \"$RUNNER_TEMP/$f\" -C \"$RUNNER_TEMP\"\ncp \"$RUNNER_TEMP/shellcheck-v$v/shellcheck\" \"$RUNNER_TEMP/bin/\"\necho \"$RUNNER_TEMP/bin\" >> \"$GITHUB_PATH\"\n",
+          run: "v=$(awk -F'\\t' '$1 == \"shellcheck\" { print $2 }' proven/pins/toolchain.tsv)\ntest \"$v\" = 0.10.0\nf=shellcheck-v$v.linux.x86_64.tar.xz\ncurl -sSfL --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 90 --retry 2 -o \"$RUNNER_TEMP/$f\" \"https://github.com/koalaman/shellcheck/releases/download/v$v/$f\"\necho \"6c881ab0698e4e6ea235245f22832860544f17ba386442fe7e9d629f8cbedf87  $RUNNER_TEMP/$f\" | sha256sum -c -\nmkdir -p \"$RUNNER_TEMP/bin\"\ntar -xJf \"$RUNNER_TEMP/$f\" -C \"$RUNNER_TEMP\"\ncp \"$RUNNER_TEMP/shellcheck-v$v/shellcheck\" \"$RUNNER_TEMP/bin/\"\necho \"$RUNNER_TEMP/bin\" >> \"$GITHUB_PATH\"\n",
         },
         {
           name: "Install pinned actionlint",
