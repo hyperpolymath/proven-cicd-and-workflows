@@ -122,6 +122,16 @@ jq -e '.class=="Inconclusive" and .first_attempt.class=="Inconclusive" and .metr
 run hb "$work/base" "$work/same" 'echo 100' 5 BENCH_METRIC=number LOWER_IS_BETTER=false
 jq -e '.metric=="base/head ratio (higher is better)"' <<<"$REC" >/dev/null 2>&1 && ok 'higher-is-better records are labelled base/head, not head/base' || no "label: $REC"
 
+echo "caller template:"
+# A caller pinned before #227 runs the old gate, which compares timings from different runners and fails at random.
+tpin=$(sed -nE 's/^[[:space:]]*uses:.*proven\.yml@([^[:space:]#]+).*/\1/p' "$root/templates/proven-caller.yml")
+[[ $tpin =~ ^[0-9a-f]{40}$ && $tpin != 9009d1dbc49301d098aa3c921f685de4d2ee8e85 ]] \
+  && ok 'the template carries a full SHA that is not v0.1.2 (the stored-baseline gate)' || no "template pin: '$tpin'"
+# Needs history; a shallow clone cannot answer and says so.
+if git -C "$root" cat-file -e "$tpin^{commit}" 2>/dev/null; then
+  git -C "$root" cat-file -e "$tpin:scripts/proven-bench-relative.sh" 2>/dev/null && ok 'the pinned commit has the relative gate' || no "pin $tpin has no relative gate"
+else echo "NOT RUN the pinned commit has the relative gate ($tpin is not in this clone)"; fi
+
 echo "control: the harness observes a failure"
 "$gate" bench-compare --base 1,1,1 --head 2,2 >/dev/null 2>&1; [[ $? == 2 ]] && ok 'control: mismatched round counts are rejected (exit 2)' || no 'control rc'
 ( exit 1 ); [[ $? == 1 ]] && ok 'control: a nonzero status is observed as a failure (the harness can see red)' || no 'control'
