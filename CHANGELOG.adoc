@@ -3,6 +3,12 @@
 
 == Unreleased
 
+=== Fixed: time limits on three CI steps that had none (2026-12-30)
+
+* The Creusot `git clone` in `creusot-gate.yml` and the `actionlint` `go install` in `code-hygiene-self-test.yml` stop after 300 s.
+* `proven-lock-gate` 0.3.4: its identity `curl` allows 15 s to connect and 60 s per attempt.
+  The installed copy here stays at 0.3.3 until `PROVEN_SHA` can move to a `main` commit that lists 0.3.4.
+
 === Added: a report-only independent check of proof and test changes (2026-12-28)
 
 * `scripts/independent-check.sh` and the hand-started workflow `independent-check.yml` report on one pull request: did CI
