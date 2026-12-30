@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# proven-cicd: proven-lock-gate@0.3.3 sha256:870340e4ad1ce67b9b9f7080d9c99782abf800aeb2a14b0410d0a60eb4a4f547
+# proven-cicd: proven-lock-gate@0.3.4 sha256:602fdcd40161a3385fb05a357c949311da7465289e241128eb495e405967b5ae
 # Stamped copy of hyperpolymath/proven-cicd-and-workflows templates/proven-lock-gate.yml.
 # Do not edit by hand. A changed body fails this gate as drift. The applier
 # moves the pinned suite SHA. The line after each `proven-cicd:local-next`
@@ -70,7 +70,7 @@ jobs:
           # so a redirect cannot carry the token over plain HTTP. A name that no
           # longer exists (404, 410) is permanent, so it is identity; any other
           # non-200 (403, 429, 5xx) is availability, a re-run.
-          code=$(curl -sS -L --proto '=https' --proto-redir '=https' --retry 3 -o "$RUNNER_TEMP/proven-repo.json" -w '%{http_code}' \
+          code=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --retry 3 -o "$RUNNER_TEMP/proven-repo.json" -w '%{http_code}' \
                    -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$repo") ||
             fail identity-unreadable "could not reach the API for $repo"
           case $code in

@@ -351,7 +351,7 @@ jobs:
         run: |
           set -euo pipefail
           opam init --bare -y --disable-sandboxing
-          git clone --depth 1 --branch "v${CREUSOT_VERSION}" https://github.com/creusot-rs/creusot "$RUNNER_TEMP/creusot"
+          timeout --kill-after=10 300 git clone --depth 1 --branch "v${CREUSOT_VERSION}" https://github.com/creusot-rs/creusot "$RUNNER_TEMP/creusot"
           cd "$RUNNER_TEMP/creusot"
           ./INSTALL
       - name: cargo creusot is on PATH

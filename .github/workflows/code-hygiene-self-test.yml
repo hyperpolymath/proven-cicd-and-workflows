@@ -311,7 +311,7 @@
         },
         {
           name: "Install pinned actionlint",
-          run: "v=$(awk -F'\\t' '$1 == \"actionlint\" { print $2 }' proven/pins/toolchain.tsv)\ntest -n \"$v\"\nGOBIN=\"$RUNNER_TEMP/bin\" go install \"github.com/rhysd/actionlint/cmd/actionlint@v$v\"\necho \"$RUNNER_TEMP/bin\" >> \"$GITHUB_PATH\"\n",
+          run: "v=$(awk -F'\\t' '$1 == \"actionlint\" { print $2 }' proven/pins/toolchain.tsv)\ntest -n \"$v\"\nGOBIN=\"$RUNNER_TEMP/bin\" timeout --kill-after=10 300 go install \"github.com/rhysd/actionlint/cmd/actionlint@v$v\"\necho \"$RUNNER_TEMP/bin\" >> \"$GITHUB_PATH\"\n",
         },
         {
           name: "Coverage run",
