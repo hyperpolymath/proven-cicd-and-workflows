@@ -3,6 +3,11 @@
 
 == Unreleased
 
+=== Added: literals in named secret slots are reported (2026-12-31)
+
+* The estate baseline reports a literal in any slot that a language defines as secret, such as `RELEASE_COOKIE`, whatever the
+  value looks like (metadatastician/standards#1947 and #1948). `tests/secret-named-slots.sh` plants one in every slot.
+
 === Fixed: time limits on three CI steps that had none (2026-12-30)
 
 * The Creusot `git clone` in `creusot-gate.yml` and the `actionlint` `go install` in `code-hygiene-self-test.yml` stop after 300 s.
