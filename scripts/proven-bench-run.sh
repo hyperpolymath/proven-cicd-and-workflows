@@ -11,6 +11,20 @@
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 name=${BENCH_NAME:?} tmp=${RUNNER_TEMP:-/tmp}
+# Approval must survive the merge: on a push to main, read the labels of the PR that produced the commit.
+if [[ ${GITHUB_EVENT_NAME:-} == push && -n ${GH_TOKEN:-} ]]; then
+  PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
+    --jq '[.[]|select(.merged_at!=null)|.labels[].name]' 2>/dev/null || echo null)
+elif [[ ${GITHUB_EVENT_NAME:-} == merge_group && -n ${GH_TOKEN:-} ]]; then
+  # A queued PR is not merged yet and the event has no pull_request labels; the PR number is in the
+  # merge-group ref (refs/heads/gh-readonly-queue/BASE/pr-N-SHA).
+  pr=$(sed -n 's#.*/pr-\([0-9][0-9]*\)-.*#\1#p' <<<"${GITHUB_REF:-}")
+  PR_LABELS=null
+  if [[ -n $pr ]]; then
+    PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.labels[].name]' 2>/dev/null || echo null)
+  fi
+fi
+export PR_LABELS="${PR_LABELS:-null}"   # read by both modes: relative mode asks it when the workload changed
 case ${BENCH_MODE:-relative} in
   relative) exec bash "$here/proven-bench-relative.sh" ;;
   absolute) echo "::warning::bench $name: ABSOLUTE mode (explicit opt-in): compared against stored baselines from other runners; it can be stale or machine-dependent" ;;
@@ -56,19 +70,6 @@ elif [[ -n ${GH_TOKEN:-} ]]; then
       v=$(jq -r 'select(.mode != "relative") | .value // empty' "$d"/*.json 2>/dev/null | head -n1); [[ -n $v ]] && hist+="${hist:+,}$v"
     fi
   done
-fi
-# Approval must survive the merge: on a push to main, read the labels of the PR that produced the commit.
-if [[ ${GITHUB_EVENT_NAME:-} == push && -n ${GH_TOKEN:-} ]]; then
-  PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA/pulls" \
-    --jq '[.[]|select(.merged_at!=null)|.labels[].name]' 2>/dev/null || echo null)
-elif [[ ${GITHUB_EVENT_NAME:-} == merge_group && -n ${GH_TOKEN:-} ]]; then
-  # A queued PR is not merged yet and the event has no pull_request labels; the PR number is in the
-  # merge-group ref (refs/heads/gh-readonly-queue/BASE/pr-N-SHA).
-  pr=$(sed -n 's#.*/pr-\([0-9][0-9]*\)-.*#\1#p' <<<"${GITHUB_REF:-}")
-  PR_LABELS=null
-  if [[ -n $pr ]]; then
-    PR_LABELS=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" --jq '[.labels[].name]' 2>/dev/null || echo null)
-  fi
 fi
 flags=(); [[ ${LOWER_IS_BETTER:-true} == false ]] && flags+=(--higher-is-better)
 [[ ${BASELINING:-false} == true ]] && flags+=(--baselining)

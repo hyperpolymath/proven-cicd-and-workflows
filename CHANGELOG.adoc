@@ -3,10 +3,16 @@
 
 == Unreleased
 
-=== Added: literals in named secret slots are reported (2026-12-31)
+=== Added: a declared workload for relative benches (2026-12-31)
 
-* The estate baseline reports a literal in any slot that a language defines as secret, such as `RELEASE_COOKIE`, whatever the
-  value looks like (metadatastician/standards#1947 and #1948). `tests/secret-named-slots.sh` plants one in every slot.
+* `[bench.NAME] workload` names the job a bench command does. When base and head declare different workloads, the
+  relative lane measures once, records `class = "WorkloadChanged"` with the measured class, and fails until a reviewer
+  applies `bench-approved`; with the label it passes with a warning. It is never graded and never a silent pass.
+* Cause: catachresis-colloquium/Cytoville#44. A template update made `check-root-shape.sh` read the repository deed, so
+  `root_shape_300` measured 6.86x (CI [6.85, 6.91]) against a base that did less work. No label could pass it, and
+  `baselining` applies to absolute mode only.
+* `proven-gate bench-workload REPO_DIR NAME` prints a checkout's declared workload. The planner rejects a malformed one.
+* `proven-bench-run.sh` reads the pull request's labels before choosing the mode, so both modes see them.
 
 === Fixed: time limits on three CI steps that had none (2026-12-30)
 

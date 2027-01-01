@@ -12,7 +12,9 @@
 # FAIL CLOSED: a missing/empty base directory, or BENCH_COMMAND failing on either side, fails the lane with the
 # cause. There is no silent fallback to the absolute baseline (that mode needs BENCH_MODE=absolute).
 # Env: BENCH_NAME BENCH_COMMAND BENCH_METRIC LOWER_IS_BETTER BENCH_BASE_DIR BENCH_HEAD_DIR(default $PWD)
-#      BENCH_ROUNDS (5..25, default 9) BENCH_OK_UPPER BENCH_BAD_LOWER BENCH_SEED RUNNER_TEMP PROVEN_GATE
+#      BENCH_ROUNDS (5..25, default 9) BENCH_OK_UPPER BENCH_BAD_LOWER BENCH_SEED RUNNER_TEMP PROVEN_GATE PR_LABELS
+# WORKLOAD: when base and head declare different [bench.NAME] workload values, the ratio is measured and recorded
+#   (class WorkloadChanged, measured_class) but not graded; it passes only with the bench-approved label (exit 1 otherwise).
 set -uo pipefail
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 name=${BENCH_NAME:?} tmp=${RUNNER_TEMP:-/tmp}
@@ -27,6 +29,12 @@ gflags=(); [[ ${LOWER_IS_BETTER:-true} == false ]] && gflags+=(--higher-is-bette
 gflags+=(${BENCH_OK_UPPER:+--ok-upper "$BENCH_OK_UPPER"} ${BENCH_BAD_LOWER:+--bad-lower "$BENCH_BAD_LOWER"} ${BENCH_SEED:+--seed "$BENCH_SEED"})
 gate=${PROVEN_GATE:-$(bash "$here/proven-gate-bin.sh")} || die "proven-gate failed to build"
 [[ -x $gate ]] || die "proven-gate binary missing: $gate"
+# The workload each side declares ([bench.NAME] workload in its own .proven.toml; empty when undeclared). Two
+# checkouts that declare different workloads run different jobs: their ratio is measured and shown, never graded,
+# and the change needs a reviewer's bench-approved label. An unreadable declaration fails closed.
+wl_head=$("$gate" bench-workload "$head_dir" "$name") || die "could not read the head's declared workload (above)"
+wl_base=$("$gate" bench-workload "$base_dir" "$name") || die "could not read the base's declared workload (above)"
+dirlabel="head/base ratio"; [[ ${LOWER_IS_BETTER:-true} == false ]] && dirlabel="base/head ratio (higher is better)"
 
 measure() { # <dir>: one run in that checkout -> its value on stdout; nonzero when the command failed
   local d=$1
@@ -56,6 +64,16 @@ attempt() { # <rounds>: sets VERDICT RC BASE HEAD
 }
 echo "bench $name: RELATIVE mode (paired, interleaved, base vs head in this job)"
 attempt "$rounds"
+if [[ $wl_base != "$wl_head" ]]; then
+  from=${wl_base:-(undeclared)} to=${wl_head:-(undeclared)} measured=$(jq -r .class <<<"$VERDICT")
+  printf '%s\n' "$VERDICT" | jq -c --arg n "$name" --arg l "$dirlabel" --arg b "$wl_base" --arg h "$wl_head" \
+    '{name:$n, mode:"relative", value:.median_ratio, metric:$l} + . + {class:"WorkloadChanged", measured_class:.class, workload:{base:$b, head:$h}}' > "$out" || die "could not write the record"
+  { echo "### bench $name (relative)"; echo "workload changed from \`$from\` to \`$to\`: $dirlabel $(jq -r .median_ratio <<<"$VERDICT") measured ($measured), **not graded**"; echo '```'; echo "$VERDICT"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+  if jq -e 'index("bench-approved")' <<<"${PR_LABELS:-null}" >/dev/null 2>&1; then
+    echo "::warning::bench $name: workload changed from '$from' to '$to'; measured $dirlabel $(jq -r .median_ratio <<<"$VERDICT") ($measured), not graded; approved by label bench-approved"; exit 0
+  fi
+  echo "::error::bench $name: workload changed from '$from' to '$to' ([bench.$name] workload in .proven.toml): the two sides run different jobs, so the measured $dirlabel $(jq -r .median_ratio <<<"$VERDICT") ($measured) is not graded; a reviewer must apply the bench-approved label"; exit 1
+fi
 FIRST=""
 if (( RC == 4 )); then
   FIRST=$VERDICT
@@ -63,7 +81,6 @@ if (( RC == 4 )); then
   attempt $((2 * rounds))
 fi
 class=$(jq -r .class <<<"$VERDICT")
-dirlabel="head/base ratio"; [[ ${LOWER_IS_BETTER:-true} == false ]] && dirlabel="base/head ratio (higher is better)"
 printf '%s\n' "$VERDICT" | jq -c --arg n "$name" --arg l "$dirlabel" --arg f "$FIRST" '{name:$n, mode:"relative", value:.median_ratio, metric:$l} + . + (if $f == "" then {} else {first_attempt: ($f|fromjson)} end)' > "$out" || die "could not write the record"
 { echo "### bench $name (relative)"; echo "median base $(jq -r .base_median <<<"$VERDICT"), head $(jq -r .head_median <<<"$VERDICT"), $dirlabel $(jq -r .median_ratio <<<"$VERDICT"), 95% CI $(jq -c .ci95 <<<"$VERDICT"): **$class**"; echo '```'; echo "$VERDICT"; echo '```'; } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
 case $RC in
