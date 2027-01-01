@@ -537,7 +537,11 @@ fn plan_benches(m: &Table, errors: &mut Vec<String>) -> Vec<Value> {
                 },
             };
             let (ok_upper, bad_lower) = (num("ok_upper", 1.10, errors), num("bad_lower", 1.25, errors));
-            let (Some(rounds), Some(ok_upper), Some(bad_lower)) = (rounds, ok_upper, bad_lower) else { continue };
+            let workload = match crate::bench::workload_of(t) {
+                Ok(w) => Some(w),
+                Err(e) => { errors.push(format!("bench-invalid: [bench.{name}] {e}")); None }
+            };
+            let (Some(rounds), Some(ok_upper), Some(bad_lower), Some(workload)) = (rounds, ok_upper, bad_lower, workload) else { continue };
             if bad_lower < ok_upper {
                 errors.push(format!("bench-invalid: [bench.{name}] bad_lower ({bad_lower}) must be at least ok_upper ({ok_upper})"));
                 continue;
@@ -552,6 +556,7 @@ fn plan_benches(m: &Table, errors: &mut Vec<String>) -> Vec<Value> {
                 "rounds": rounds,
                 "ok_upper": ok_upper,
                 "bad_lower": bad_lower,
+                "workload": workload,
             }));
         }
     }

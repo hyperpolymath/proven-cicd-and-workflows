@@ -213,6 +213,39 @@ fn parse_list(s: &str, what: &str) -> Result<Vec<f64>, String> {
         .collect()
 }
 
+/// The declared workload of a `[bench.NAME]` table: what job the command does, as a version string the
+/// repository changes when the job changes (never when only its speed does). Absent is "". A paired comparison
+/// is graded only between two checkouts that declare the same workload; a value that is not a non-empty,
+/// single-line string is a configuration error, never a silent default.
+pub fn workload_of(t: &toml::Table) -> Result<String, String> {
+    match t.get("workload") {
+        None => Ok(String::new()),
+        Some(toml::Value::String(s)) if !s.trim().is_empty() && !s.contains(['\n', '\r']) => Ok(s.clone()),
+        Some(v) => Err(format!("workload must be a non-empty, single-line string, got {v}")),
+    }
+}
+
+/// `bench-workload REPO_DIR NAME`: print the workload `[bench.NAME]` declares in REPO_DIR/.proven.toml.
+/// No manifest, no such bench or no `workload` key prints an empty line (the "undeclared" workload, which an
+/// older checkout has). Exit 2, printing nothing on stdout, when the manifest is not valid TOML or the value is
+/// malformed: the caller then fails closed instead of comparing against a guessed workload.
+pub fn run_workload(args: &[String]) -> i32 {
+    let fail = |m: String| { eprintln!("proven-gate bench-workload: {m}"); 2 };
+    let [dir, name] = args else { return fail("usage: proven-gate bench-workload REPO_DIR NAME".into()) };
+    let p = std::path::Path::new(dir).join(".proven.toml");
+    let text = match std::fs::read_to_string(&p) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => { println!(); return 0 }
+        Err(e) => return fail(format!("{}: {e}", p.display())),
+    };
+    let m: toml::Table = match toml::from_str(&text) { Ok(m) => m, Err(e) => return fail(format!("{}: not valid TOML: {e}", p.display())) };
+    let bench = m.get("bench").and_then(toml::Value::as_table).and_then(|b| b.get(name.as_str())).and_then(toml::Value::as_table);
+    match bench.map(workload_of).unwrap_or(Ok(String::new())) {
+        Ok(w) => { println!("{w}"); 0 }
+        Err(e) => fail(format!("{}: [bench.{name}] {e}", p.display())),
+    }
+}
+
 pub fn run_compare(args: &[String]) -> i32 {
     let (mut base, mut head) = (String::new(), String::new());
     let (mut ok_upper, mut bad_lower, mut seed, mut boots) = (DEFAULT_OK_UPPER, DEFAULT_BAD_LOWER, DEFAULT_SEED, DEFAULT_BOOT);
@@ -267,6 +300,16 @@ mod tests {
         assert_eq!(classify(120.0, 100.0, false).0, "Acceptable");
         assert_eq!(classify(119.0, 100.0, false).0, "Ordinary");
         assert_eq!(classify(70.0, 100.0, false).0, "Extraordinary");
+    }
+
+    #[test]
+    fn workload_is_a_nonempty_single_line_string_or_absent() {
+        let t = |s: &str| toml::from_str::<toml::Table>(s).unwrap();
+        assert_eq!(workload_of(&t("command = \"x\"")), Ok(String::new()));
+        assert_eq!(workload_of(&t("workload = \"deed-profile\"")), Ok("deed-profile".into()));
+        for bad in ["workload = \"\"", "workload = \"  \"", "workload = \"a\\nb\"", "workload = 2", "workload = true"] {
+            assert!(workload_of(&t(bad)).is_err(), "{bad} should be refused");
+        }
     }
 
     #[test]
