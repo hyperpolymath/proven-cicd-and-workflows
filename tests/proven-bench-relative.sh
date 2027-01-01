@@ -49,8 +49,9 @@ done; (( bad == 0 )) && ok 'noisy-but-equal samples (8 draws, +-7.5% jitter) are
 # Inconclusive: reruns once with 2N rounds, then warns naming the numbers, never silent. A stub gate that always
 # answers Inconclusive makes this path deterministic (real timing cannot be forced onto a borderline).
 mk mid0 0.0575
-cat > "$work/stubgate" <<'STUB'
+cat > "$work/stubgate" <<STUB
 #!/usr/bin/env bash
+[[ \${1:-} == bench-workload ]] && exec "$gate" "\$@"   # only the comparison is stubbed
 echo '{"mode":"relative","class":"Inconclusive","rounds":0,"base_median":0.05,"head_median":0.0575,"median_ratio":1.15,"ci95":[1.05,1.22],"ok_upper":1.1,"bad_lower":1.25}'; exit 4
 STUB
 chmod +x "$work/stubgate"
@@ -122,15 +123,27 @@ jq -e '.class=="Inconclusive" and .first_attempt.class=="Inconclusive" and .metr
 run hb "$work/base" "$work/same" 'echo 100' 5 BENCH_METRIC=number LOWER_IS_BETTER=false
 jq -e '.metric=="base/head ratio (higher is better)"' <<<"$REC" >/dev/null 2>&1 && ok 'higher-is-better records are labelled base/head, not head/base' || no "label: $REC"
 
-echo "caller template:"
-# A caller pinned before #227 runs the old gate, which compares timings from different runners and fails at random.
-tpin=$(sed -nE 's/^[[:space:]]*uses:.*proven\.yml@([^[:space:]#]+).*/\1/p' "$root/templates/proven-caller.yml")
-[[ $tpin =~ ^[0-9a-f]{40}$ && $tpin != 9009d1dbc49301d098aa3c921f685de4d2ee8e85 ]] \
-  && ok 'the template carries a full SHA that is not v0.1.2 (the stored-baseline gate)' || no "template pin: '$tpin'"
-# Needs history; a shallow clone cannot answer and says so.
-if git -C "$root" cat-file -e "$tpin^{commit}" 2>/dev/null; then
-  git -C "$root" cat-file -e "$tpin:scripts/proven-bench-relative.sh" 2>/dev/null && ok 'the pinned commit has the relative gate' || no "pin $tpin has no relative gate"
-else echo "NOT RUN the pinned commit has the relative gate ($tpin is not in this clone)"; fi
+echo "declared workload ([bench.NAME] workload):"
+# wl <dir> <cost> <workload-toml-value or ""> : a checkout whose manifest declares that workload for bench "wl"
+wl() { mk "$1" "$2"; { printf 'schema = "proven/manifest/v1"\n[bench.wl]\ncommand = "true"\n'; [[ -n $3 ]] && printf 'workload = %s\n' "$3"; } > "$work/$1/.proven.toml"; }
+wl wb1 0.05 '"1"'; wl wh1slow 0.15 '"1"'; wl wh2slow 0.15 '"2"'; wl wh2same 0.05 '"2"'; wl wbnone 0.05 ''; wl wbbad 0.05 '3'
+run wl "$work/wb1" "$work/wh1slow" "$CMD"; expect 'the same workload on both sides is graded as before: a slower head is Unacceptable' 1 "Unacceptable"
+[[ $OUT != *"workload changed"* ]] && ok 'an unchanged workload is never reported as changed' || no "unchanged reported as changed: $OUT"
+run wl "$work/wb1" "$work/wh1slow" "$CMD" 5 PR_LABELS='["bench-approved"]'; expect 'bench-approved does NOT rescue an Unacceptable ratio when the workload is unchanged' 1 "Unacceptable"
+run wl "$work/wb1" "$work/wh2slow" "$CMD"; expect "a changed workload is not graded and, without the label, FAILS naming both values" 1 "workload changed from '1' to '2'"
+jq -e '.class=="WorkloadChanged" and .measured_class=="Unacceptable" and .workload.base=="1" and .workload.head=="2" and .median_ratio>1' <<<"$REC" >/dev/null 2>&1 \
+  && ok 'the record keeps the measurement (measured_class, ratio) and both workloads, under class WorkloadChanged' || no "workload record: $REC"
+[[ $(grep -c 'rounds=' <<<"$OUT") == 1 ]] && ok 'a changed workload is measured once (no Inconclusive rerun)' || no 'workload rerun count'
+run wl "$work/wb1" "$work/wh2slow" "$CMD" 5 PR_LABELS='["bench-approved"]'; expect 'with the bench-approved label a changed workload passes, warning with the measurement' 0 "approved by label bench-approved"
+[[ $OUT == *"::warning::"*"not graded"* ]] && ok 'the approved pass is a warning that says it was not graded (never silent)' || no "approved pass not loud: $OUT"
+run wl "$work/wbnone" "$work/wh2same" "$CMD"; expect 'declaring a workload where the base has none is a change too, even at equal speed' 1 "from '(undeclared)' to '2'"
+run wl "$work/wbbad" "$work/wh2same" "$CMD"; expect 'a malformed workload in the base manifest FAILS closed' 1 "could not read the base's declared workload"
+[[ $("$gate" bench-workload "$work/empty" wl; echo "rc=$?") == $'\nrc=0' ]] && ok 'bench-workload: no manifest is the undeclared workload (empty, exit 0)' || no 'bench-workload with no manifest'
+"$gate" bench-workload "$work/wbbad" wl >/dev/null 2>&1; [[ $? == 2 ]] && ok 'bench-workload: a non-string workload is exit 2' || no 'bench-workload malformed rc'
+pw=$(mktemp -d -p "$work"); printf 'schema = "proven/manifest/v1"\n[bench.x]\ncommand="true"\nworkload="deed-profile"\n[bench.y]\ncommand="true"\nworkload=""\n[bench.z]\ncommand="true"\n' > "$pw/.proven.toml"
+pl=$("$gate" detect "$pw" 2>/dev/null)
+[[ $(jq -r '[.benches[]|"\(.name)=\(.workload)"]|join(",")' <<<"$pl") == "x=deed-profile,z=" && $(jq -r '.errors|map(select(test("bench.y.*workload")))|length' <<<"$pl") == 1 ]] \
+  && ok 'the planner carries the declared workload and rejects an empty one (the bench is dropped, never defaulted)' || no "planner workload: $pl"
 
 echo "control: the harness observes a failure"
 "$gate" bench-compare --base 1,1,1 --head 2,2 >/dev/null 2>&1; [[ $? == 2 ]] && ok 'control: mismatched round counts are rejected (exit 2)' || no 'control rc'

@@ -79,6 +79,7 @@ command = "cargo run --release --bin bench-parse"   # metric "seconds" times it
 # bad_lower = 1.25                                  #   bad_lower 1.25
 # mode = "absolute"                                 # explicit opt-in to the stored baseline (see below)
 # baselining = true                                 # absolute mode only: first runs, no history passes
+# workload = "2"                                    # what job the command does; change it when the job changes
 ----
 
 Fail-closed rules (ER-A8): no manifest, a wrong schema, an unparseable
@@ -109,6 +110,14 @@ The suite has no newer release tag, so move such a pin by hand.
   times, the ratio and the CI, and the record says `Inconclusive`. It is never a silent pass.
 . Fail closed: no base commit, an empty base checkout, or `BENCH_COMMAND` failing on either side
   fails the lane with the cause (for a new-branch push, only when the merge-base is also unresolvable). There is no silent fallback to the stored baseline.
+. Workload: base and head each read `workload` from their own `[bench.NAME]` (absent is "undeclared"). When the two
+  differ, the sides run different jobs and a ratio between them says nothing about a regression: the lane measures once,
+  records `class = "WorkloadChanged"` with the `measured_class`, the ratio and both workloads, and FAILS naming both values
+  until a reviewer applies `bench-approved`; with the label it passes with a `::warning::` that says it was not graded.
+  The same workload on both sides is graded as above, and the label never rescues an Unacceptable ratio there. Change
+  `workload` only when the job changes (more files to check, a new step), never to pass a slower implementation of the
+  same job. A `workload` that is not a non-empty, single-line string is a plan error; one that cannot be read on either
+  side fails the lane.
 
 The job log, the step summary and the `bench-NAME.json` record carry every per-round time, both
 medians, the ratio, its CI and the verdict; after an Inconclusive rerun the record also keeps the
