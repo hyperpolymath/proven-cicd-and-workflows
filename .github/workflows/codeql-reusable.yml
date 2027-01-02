@@ -1,0 +1,137 @@
+# SPDX-License-Identifier: MPL-2.0
+# CodeQL reusable: analysis runs only for a language that is both present
+# in the calling repository and suitable for CodeQL. Presence is detected
+# (>=3 source files outside fixtures/vendor/generated trees), never copied
+# from another repository's matrix: a copied matrix is how estate repos got
+# "no source files" failures and false coverage (hypatia rule
+# codeql_language_matrix_mismatch).
+#
+# Suitable set (CodeQL-supported, build-mode none unless noted):
+# javascript-typescript, python, c-cpp, java-kotlin, csharp, ruby, rust,
+# and go (autobuild). PHP is absent because CodeQL does not support PHP.
+# Rust is present on evidence: this repository's own codeql.yml analyses
+# rust successfully (run 53175648556, Analyze (rust) success, 01/01/2027)
+# and GitHub default-setup detection lists rust for Rust repositories.
+# `actions` is opt-in only: workflow files alone do not make a repository
+# a CodeQL target.
+#
+# A repository with no suitable language skips analysis cleanly; the
+# verdict job still passes, so `codeql / CodeQL verdict` is the single
+# context a branch rule may require. Never require an Analyze context:
+# it is legitimately skipped where the language is absent.
+name: CodeQL (reusable)
+on:
+  workflow_call:
+    inputs:
+      include-actions:
+        description: Also analyse GitHub Actions workflow files
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  detect:
+    name: Detect suitable languages
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      matrix: ${{ steps.detect.outputs.matrix }}
+      has-languages: ${{ steps.detect.outputs.has-languages }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Detect suitable CodeQL languages
+        id: detect
+        shell: bash
+        env:
+          INCLUDE_ACTIONS: ${{ inputs.include-actions }}
+        run: |
+          set -euo pipefail
+          count_ext() {
+            local args=() ext
+            for ext in "$@"; do args+=(-o -iname "*.$ext"); done
+            find . -type d \( -name .git -o -name node_modules \
+              -o -name vendor -o -name target -o -name dist \
+              -o -name fixtures \) -prune \
+              -o -type f \( "${args[@]:1}" \) -print | wc -l
+          }
+          include=()
+          add() { # language build-mode extensions...
+            local lang=$1 mode=$2; shift 2
+            if [ "$(count_ext "$@")" -ge 3 ]; then
+              include+=("{\"language\":\"$lang\",\"build-mode\":\"$mode\"}")
+            fi
+          }
+          add javascript-typescript none js jsx mjs cjs ts tsx mts cts
+          add python none py
+          add c-cpp none c h cc cpp cxx hpp hh hxx
+          add java-kotlin none java kt kts
+          add csharp none cs
+          add ruby none rb
+          add rust none rs
+          add go autobuild go
+          if [ "$INCLUDE_ACTIONS" = "true" ]; then
+            include+=('{"language":"actions","build-mode":"none"}')
+          fi
+          if [ "${#include[@]}" -eq 0 ]; then
+            echo "No suitable CodeQL language present; analysis skipped."
+            echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+            echo 'has-languages=false' >> "$GITHUB_OUTPUT"
+          else
+            joined=$(printf ',%s' "${include[@]}"); joined=${joined#,}
+            echo "CodeQL languages: $joined"
+            echo "matrix={\"include\":[$joined]}" >> "$GITHUB_OUTPUT"
+            echo 'has-languages=true' >> "$GITHUB_OUTPUT"
+          fi
+  analyze:
+    name: Analyze (${{ matrix.language }})
+    needs: detect
+    if: needs.detect.outputs.has-languages == 'true'
+    runs-on: ${{ (((github.event_name == 'pull_request' || github.event_name == 'pull_request_target') && github.event.pull_request.head.repo.full_name != github.repository) || github.event_name == 'merge_group') && 'ubuntu-24.04' || (vars.ESTATE_RUNNER != '' && vars.ESTATE_RUNNER || 'ubuntu-24.04') }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.detect.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: ${{ matrix.build-mode }}
+      - name: Analyze
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: /language:${{ matrix.language }}
+  verdict:
+    name: CodeQL verdict
+    needs: [detect, analyze]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Verdict
+        shell: bash
+        env:
+          DETECT: ${{ needs.detect.result }}
+          ANALYZE: ${{ needs.analyze.result }}
+          HAS: ${{ needs.detect.outputs.has-languages }}
+        run: |
+          set -euo pipefail
+          [ "$DETECT" = "success" ] || { echo "detect: $DETECT"; exit 1; }
+          if [ "$HAS" = "true" ]; then
+            [ "$ANALYZE" = "success" ] || { echo "analyze: $ANALYZE"; exit 1; }
+          else
+            [ "$ANALYZE" = "skipped" ] || { echo "analyze: $ANALYZE"; exit 1; }
+            echo "No suitable language; clean skip is a pass."
+          fi
