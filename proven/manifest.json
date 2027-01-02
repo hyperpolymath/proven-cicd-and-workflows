@@ -3,8 +3,8 @@
   "artifacts": [
     {
       "artifact": "proven-lock-gate",
-      "version": "0.3.4",
-      "sha256": "602fdcd40161a3385fb05a357c949311da7465289e241128eb495e405967b5ae",
+      "version": "0.3.5",
+      "sha256": "47cdb00b4e2d8c788ffeac2a2d6d46c361a28dc13312a766d22f340ec547f6dd",
       "template": "templates/proven-lock-gate.yml",
       "install_path": ".github/workflows/proven-lock-gate.yml",
       "history": [
@@ -39,6 +39,10 @@
         {
           "version": "0.3.4",
           "sha256": "602fdcd40161a3385fb05a357c949311da7465289e241128eb495e405967b5ae"
+        },
+        {
+          "version": "0.3.5",
+          "sha256": "47cdb00b4e2d8c788ffeac2a2d6d46c361a28dc13312a766d22f340ec547f6dd"
         }
       ]
     },
