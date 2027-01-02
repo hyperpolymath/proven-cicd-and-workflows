@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MPL-2.0
-# proven-cicd: proven-lock-gate@0.3.4 sha256:602fdcd40161a3385fb05a357c949311da7465289e241128eb495e405967b5ae
+# proven-cicd: proven-lock-gate@0.3.5 sha256:47cdb00b4e2d8c788ffeac2a2d6d46c361a28dc13312a766d22f340ec547f6dd
 # Stamped copy of hyperpolymath/proven-cicd-and-workflows templates/proven-lock-gate.yml.
 # Do not edit by hand. A changed body fails this gate as drift. The applier
 # moves the pinned suite SHA. The line after each `proven-cicd:local-next`
@@ -11,13 +11,6 @@
 # skipped and never continue-on-error, so a required check cannot pass without
 # a verdict. Every way the gate can fail before its verdict has its own class:
 #   not_run:pin            PROVEN_SHA is not a 40-hex commit
-#   not_run:identity       the suite repository is not the one this gate pins
-#                          (repository id 1326697643 owned by account id 6759885,
-#                          hyperpolymath, after following a rename), it moved to
-#                          another owner, or the name no longer exists: refer,
-#                          never re-run
-#   not_run:identity-unreadable  the repository or owner id could not be read
-#                          (API outage or rate limit): a re-run
 #   not_run:fetch-missing  the pinned commit does not exist in the suite (persistent)
 #   not_run:fetch          the suite could not be fetched after retries (transient)
 #   not_run:checkout       the fetched commit could not be checked out
@@ -30,6 +23,15 @@
 # and the suite's own script adds drift, toolchain, build, selftest, extract and
 # verdict. The Idris2 RefC runtime is vendored in the suite (dist/), so the build
 # needs no network and has no class of its own for a third-party host.
+#
+# No REST API lookup is made. PROVEN_SHA is a full 40-hex commit id, so the
+# fetched object is content-addressed: a recreated, renamed or transferred
+# repository cannot serve different content under the same commit id, and the
+# checkout is verified to be exactly that commit below. The earlier
+# repository-id lookup through api.github.com added a rate-limit failure mode
+# (403/429 on a shared token budget) without adding identity evidence beyond
+# the commit id itself, so it was removed in 0.3.5. A name that no longer
+# resolves fails at fetch, with the fetch classes above.
 name: Proven lock gate
 on:
   pull_request:
@@ -52,39 +54,15 @@ jobs:
         env:
           # proven-cicd:local-next
           PROVEN_SHA: "0000000000000000000000000000000000000000"
-          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           fail() { echo "PROVEN_LOCK_CLASS=not_run:$1"; [[ -z ${2:-} ]] || echo "$2" >&2; exit 2; }
           [[ $PROVEN_SHA =~ ^[0-9a-f]{40}$ ]] || fail pin
           repo=hyperpolymath/proven-cicd-and-workflows
-          # The suite is pinned by commit; the id pins the repository itself, so a
-          # recreated repository under the same name is refused. A transfer keeps
-          # the repository id and GitHub redirects the old name to it, so the
-          # owner id is pinned as well: a transferred repository is refused, and a
-          # rename within the owner (same repository id, same owner id) passes.
-          # Two classes: an id that cannot be read is an availability failure (a
-          # re-run); an id that differs is a different repository (refer).
-          # A rename answers 301: follow it (-L) and judge the id it leads to.
-          # The request and every redirect are HTTPS only (--proto, --proto-redir),
-          # so a redirect cannot carry the token over plain HTTP. A name that no
-          # longer exists (404, 410) is permanent, so it is identity; any other
-          # non-200 (403, 429, 5xx) is availability, a re-run.
-          code=$(curl -sS -L --proto '=https' --proto-redir '=https' --connect-timeout 15 --max-time 60 --retry 3 -o "$RUNNER_TEMP/proven-repo.json" -w '%{http_code}' \
-                   -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/$repo") ||
-            fail identity-unreadable "could not reach the API for $repo"
-          case $code in
-            200) ;;
-            404|410) fail identity "$repo does not exist (HTTP $code)" ;;
-            *) fail identity-unreadable "the API answered HTTP $code for $repo" ;;
-          esac
-          id=$(jq -r '.id // empty' "$RUNNER_TEMP/proven-repo.json" 2>/dev/null) || fail identity-unreadable "the reply for $repo is not JSON"
-          [[ $id =~ ^[0-9]+$ ]] || fail identity-unreadable "the reply for $repo has no id"
-          [[ $id == 1326697643 ]] || fail identity "$repo has id '$id', not 1326697643"
-          owner=$(jq -r '.owner.id // empty' "$RUNNER_TEMP/proven-repo.json" 2>/dev/null) || fail identity-unreadable "the reply for $repo has a malformed owner"
-          [[ $owner =~ ^[0-9]+$ ]] || fail identity-unreadable "the reply for $repo has no owner id"
-          [[ $owner == 6759885 ]] ||
-            fail identity "$repo (id $id) is owned by account $owner ($(jq -r '.owner.login // "?"' "$RUNNER_TEMP/proven-repo.json" 2>/dev/null)), not 6759885 (hyperpolymath): a transfer"
+          # Identity is the pinned commit id itself (see header): fetch that
+          # exact object over git smart HTTP, which does not consume the REST
+          # API rate budget, then verify HEAD is that commit. No token is
+          # needed for this public suite, and none is sent.
           suite="$RUNNER_TEMP/proven-suite"
           git init -q "$suite"
           git -C "$suite" remote add origin "https://github.com/$repo.git"

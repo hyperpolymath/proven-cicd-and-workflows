@@ -8,10 +8,10 @@
 #   gate      consistent -> 0; lock defect -> 1; drifted copy -> 1 (drift)
 #   selftest  a suite whose shipped C always says CONSISTENT -> 2 (not_run:selftest)
 #   pin       a malformed pinned SHA -> 2 (not_run:pin), before any fetch
-#   classes   identity (another repository, or the same one under another owner),
-#             identity-unreadable (an outage),
-#             fetch-missing (no retry), fetch (transient), checkout and suite
-#             each fail the job with their own class
+#   classes   fetch-missing (no retry), fetch (transient), checkout and suite
+#             each fail the job with their own class; no REST API lookup is
+#             made, so a rate-limited or unreachable api.github.com cannot
+#             fail the gate (0.3.5: identity is the pinned commit id itself)
 #   offline   the build uses the vendored RefC runtime: with git and curl
 #             unusable it still builds and the gate still judges
 set -euo pipefail
@@ -87,27 +87,23 @@ coe=$(yq '[.. | select(has("continue-on-error"))] | length' "$template")
 [[ $(yq -o json -I 0 '.permissions' "$template") == '{"contents":"read"}' ]] && ok 'token is read-only' || bad 'permissions are not exactly contents: read'
 [[ $(yq '[.jobs[] | select(has("name") | not)] | length' "$template") == 0 ]] && ok 'every job has an explicit name (stable required context)' || bad 'a job has no explicit name'
 [[ $(yq '[.jobs[] | select(has("timeout-minutes") | not)] | length' "$template") == 0 ]] && ok 'every job has a timeout' || bad 'a job has no timeout'
-# Every curl call is HTTPS only, redirects included (SonarCloud githubactions:S6506):
-# -L follows a rename's redirect, and the token must never follow one to http://.
-https_only() { # FILE -> exit 0 when every non-comment curl call carries both flags
-  local calls bad_calls
-  calls=$(grep -E '(^|[^[:alnum:]_-])curl[[:space:]]' "$1" | grep -vE '^[[:space:]]*#')
-  [[ -n $calls ]] || return 2
-  bad_calls=$(grep -vF -- "--proto '=https'" <<<"$calls"; grep -vF -- "--proto-redir '=https'" <<<"$calls")
-  [[ -z $bad_calls ]]
-}
-https_only "$template" && ok 'every curl call is HTTPS only, redirects included' || bad 'a curl call lacks --proto =https or --proto-redir =https'
+# No REST API lookup (0.3.5): the template must not call curl or name
+# api.github.com outside comments, and must not take a token for one. The
+# pinned commit id is the identity evidence; an API lookup only added a
+# rate-limit failure mode on a shared token budget.
+if grep -vE '^[[:space:]]*#' "$template" | grep -qE '(^|[^[:alnum:]_-])curl[[:space:]]|api\.github\.com|GH_TOKEN'; then
+  bad 'the template still makes a REST API lookup'
+else ok 'no curl, api.github.com or GH_TOKEN in the template body'; fi
+# Control: planting an API call in a copy is refused by the same check.
+sed 's|repo=hyperpolymath/proven-cicd-and-workflows|repo=hyperpolymath/proven-cicd-and-workflows; curl https://api.github.com/repos/$repo|' "$template" > "$tmp/apicall.yml"
+if grep -vE '^[[:space:]]*#' "$tmp/apicall.yml" | grep -qE '(^|[^[:alnum:]_-])curl[[:space:]]|api\.github\.com|GH_TOKEN'; then
+  ok 'control: a planted api.github.com curl call is refused'
+else bad 'control: a planted api.github.com curl call passed'; fi
 
 # A required check must report on a merge-queue commit too (verisimdb-data#179), so the trigger list
 # of the stamped gate carries merge_group beside pull_request and push.
 awk '/^on:/{o=1;next} o&&/^[^ ]/{o=0} o' "$template" | grep -qE '^  merge_group:' \
   && ok 'the gate triggers on merge_group' || bad 'the stamped gate has no merge_group trigger'
-for flag in "--proto-redir '=https' " "--proto '=https' "; do
-  sed "s/ $flag/ /" "$template" > "$tmp/plain.yml"
-  if cmp -s "$template" "$tmp/plain.yml"; then bad "control: removing $flag changed nothing"
-  elif https_only "$tmp/plain.yml"; then bad "control: a curl without $flag passed"
-  else ok "control: a curl without ${flag% } is refused"; fi
-done
 
 # --- pin refusal, from the template's own run script
 yq '.jobs.proven-lock.steps[1].run' "$template" > "$tmp/run.sh"
@@ -119,21 +115,12 @@ rc=0; out=$(env -i PATH="$PATH" PROVEN_SHA=not-a-sha RUNNER_TEMP="$tmp/rt" bash 
 # github.com URL to it, curl and sleep are stubs, and a git wrapper can fail the
 # checkout. Nothing here touches the network.
 stubs=$tmp/stubs; mkdir -p "$stubs"
-# curl stub: honours -o FILE and -w '%{http_code}' as the template uses them.
-# STUB_CURL_FAIL makes it unreachable; STUB_HTTP sets the status (default 200);
-# STUB_ID the id in the body; STUB_OWNER_ID and STUB_OWNER_LOGIN the owner in
-# the body (default hyperpolymath, 6759885). STUB_NAME is the repository name the
-# reply carries, so a rename is a reply under another name with the same ids.
+# curl stub: any call fails. The gate must not need curl at all (0.3.5), so
+# a run that reaches for the REST API fails here rather than passing quietly.
 cat > "$stubs/curl" <<'CURLSH'
 #!/usr/bin/env bash
-[[ -n ${STUB_CURL_FAIL:-} ]] && exit 7
-out=/dev/stdout w=""
-while [[ $# -gt 0 ]]; do case $1 in -o) out=$2; shift ;; -w) w=$2; shift ;; esac; shift; done
-printf '{"id": %s, "full_name": "%s/%s", "owner": {"login": "%s", "id": %s}}\n' \
-  "${STUB_ID:-1326697643}" "${STUB_OWNER_LOGIN:-hyperpolymath}" "${STUB_NAME:-proven-cicd-and-workflows}" \
-  "${STUB_OWNER_LOGIN:-hyperpolymath}" "${STUB_OWNER_ID:-6759885}" > "$out"
-[[ -n $w ]] && printf '%s' "${STUB_HTTP:-200}"
-exit 0
+echo "curl must not be called by the stamped gate" >&2
+exit 7
 CURLSH
 printf '#!/usr/bin/env bash\nexit 0\n' > "$stubs/sleep"
 realgit=$(command -v git)
@@ -176,18 +163,9 @@ run_gate_script() { # WANT_RC WANT_CLASS NAME SHA [ENV...]
 mkdir -p "$tmp/ws/.github/workflows"; cp "$template" "$tmp/ws/.github/workflows/proven-lock-gate.yml"
 good=$(fake_suite "$tmp/fake-good"); remote_from "$tmp/fake-good"
 run_gate_script 0 consistent 'a verified suite at the pinned commit runs the gate' "$good"
-run_gate_script 2 not_run:identity 'a suite repository with another id is refused' "$good" STUB_ID=42
-run_gate_script 2 not_run:identity-unreadable 'an unreadable repository id is a re-run, not a different repository' "$good" STUB_CURL_FAIL=1
-run_gate_script 2 not_run:identity-unreadable 'a reply with no id is unreadable, not a mismatch' "$good" STUB_ID=null
-run_gate_script 2 not_run:identity 'a repository name that no longer exists (404) is identity, not a re-run' "$good" STUB_HTTP=404
-run_gate_script 2 not_run:identity-unreadable 'a rate-limited API (403) is a re-run' "$good" STUB_HTTP=403
-# A transfer keeps the repository id and GitHub redirects the old name to it, so
-# the reply has the pinned id under another owner: the owner id refuses it.
-run_gate_script 2 not_run:identity 'a transferred repository (same id, another owner) is refused' "$good" STUB_OWNER_ID=424242 STUB_OWNER_LOGIN=someone-else
-run_gate_script 2 not_run:identity 'a transfer is refused on the owner id even when the login reads hyperpolymath' "$good" STUB_OWNER_ID=424242
-run_gate_script 0 consistent 'the pinned owner (6759885) with the pinned id passes' "$good" STUB_OWNER_ID=6759885 STUB_OWNER_LOGIN=hyperpolymath
-run_gate_script 0 consistent 'a rename within hyperpolymath (same ids, another name) passes' "$good" STUB_NAME=proven-cicd
-run_gate_script 2 not_run:identity-unreadable 'a reply with no owner id is unreadable, not a transfer' "$good" STUB_OWNER_ID=null
+# The old identity lookup is gone: with curl unusable (as under an API rate
+# limit) the pinned commit still fetches and the gate still judges.
+run_gate_script 0 consistent 'a rate-limited or unreachable REST API cannot fail the gate' "$good"
 run_gate_script 2 not_run:fetch-missing 'a pinned commit the suite lacks is fetch-missing, not a transient fetch' 1111111111111111111111111111111111111111
 run_gate_script 2 not_run:checkout 'a failed checkout has its own class' "$good" STUB_CHECKOUT_FAIL=1
 partial=$(fake_suite "$tmp/fake-partial" dist/proven-lock/proven-lock-verdict.c); remote_from "$tmp/fake-partial"
