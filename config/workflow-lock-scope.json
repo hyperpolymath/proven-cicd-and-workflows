@@ -52,6 +52,11 @@
       "reason": "CodeQL for actions and rust (replaces default setup): full-SHA actions/checkout and github/codeql-action references outside the existing lock map; remote closure is not certified by this scope guard."
     },
     {
+      "path": ".github/workflows/codeql-reusable.yml",
+      "mode": "immutable",
+      "reason": "CodeQL reusable for consumers: full-SHA actions/checkout and github/codeql-action references outside the existing lock map; detects suitable languages present in the caller and skips cleanly otherwise; remote closure is not certified by this scope guard."
+    },
+    {
       "path": ".github/workflows/creusot-gate.yml",
       "mode": "immutable",
       "reason": "Full-SHA source references outside the existing lock map; remote closure is not certified by this scope guard."
