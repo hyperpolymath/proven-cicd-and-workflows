@@ -252,18 +252,22 @@ kernel is proved, the extractor, decoder and runtime above are not.
 For the lock and pin gate, the gate scripts are *vendored and stamped*, not
 checked out at run time. A gate that needs a cross-repository fetch cannot
 report its own dead pin. Heavier suites keep the existing checkout-and-verify
-pattern. The stamped lock gate asserts the suite's repository id
-(1326697643) and its owner's account id (6759885, hyperpolymath) before it
-fetches. It follows a rename (`curl -L`) and judges the repository it leads to.
-A recreated repository under the same name has another id. A transferred
-repository keeps its id, and GitHub redirects the old name to it, so the id
-alone would accept a transfer: the owner id is what refuses it (gate 0.3.1). A
-rename within hyperpolymath keeps both ids and passes. An id or owner id that
-differs is `not_run:identity` (refer); one that cannot be read is
-`not_run:identity-unreadable` (a re-run). The owner is pinned by account id,
-not login, because a login can be renamed and re-registered by someone else.
-`scripts/verify-suite-checkout.sh`, which the heavier suites use, has no such
-assertion yet; it is still to gain one.
+pattern. Until gate 0.3.4 the stamped lock gate asserted the suite's repository id
+(1326697643) and its owner's account id (6759885, hyperpolymath) through the
+REST API before fetching, refusing a recreated or transferred repository as
+`not_run:identity` and an unreadable id (including an API rate limit) as
+`not_run:identity-unreadable`. Gate 0.3.5 removes that lookup. `PROVEN_SHA`
+is a full 40-hex commit id, so the fetched object is content-addressed: no
+repository, recreated, renamed or transferred, can serve different content
+under the same commit id, and the gate verifies the checkout is exactly that
+commit. The lookup therefore added no content-identity evidence; it added a
+failure mode, because every consumer run spent shared REST API budget and a
+403/429 rate limit failed a required check that had nothing to judge yet.
+What is given up is only the governance signal that the suite changed owner
+or was recreated while serving the identical pinned commit; that is metadata
+about the name, not integrity of the content judged. A name that no longer
+resolves fails at fetch, under the fetch classes. `scripts/verify-suite-checkout.sh`,
+which the heavier suites use, likewise pins by commit.
 
 == Other policy rules
 
